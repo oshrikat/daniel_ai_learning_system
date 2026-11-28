@@ -433,6 +433,33 @@ function hideStudyHelpLoadingOverlay() {
 }
 
 /**
+ * Augments an extraction diagnostic string with an actionable Hebrew API-key hint
+ * whenever `window.__lastAiChainFailure` recorded HTTP 401/403 authentication failures.
+ * Idempotent: will not duplicate the hint if already present.
+ * @param {string} [rawReason]
+ * @returns {string}
+ */
+function buildAiAuthDiagnosticHint(rawReason = '') {
+  const baseReason = String(rawReason || '').trim();
+  const chainFailure = (typeof window !== 'undefined' && window.__lastAiChainFailure)
+    || (typeof globalThis !== 'undefined' && globalThis.__lastAiChainFailure)
+    || null;
+  const authProviders = Array.isArray(chainFailure?.authFailedProviders)
+    ? chainFailure.authFailedProviders.filter(Boolean)
+    : [];
+
+  if (authProviders.length > 0) {
+    const authHint = `שגיאת מפתח API (HTTP 401) בספקים: ${authProviders.join(', ')} — יש לעדכן את המפתחות החדשים באזור המלווים.`;
+    if (baseReason.includes('יש לעדכן את המפתחות החדשים באזור המלווים')) {
+      return baseReason;
+    }
+    return baseReason ? `${authHint}\n(${baseReason})` : authHint;
+  }
+
+  return baseReason;
+}
+
+/**
  * Shows a calm, clear retry modal when file/lesson AI extraction fails,
  * ensuring fake ungrounded questions are NEVER injected.
  * @param {string} diagnosticReason
@@ -440,7 +467,8 @@ function hideStudyHelpLoadingOverlay() {
  */
 function showStudyHelpRetryModal(diagnosticReason, onRetry) {
   hideStudyHelpLoadingOverlay();
-  console.error('[StudyHelp Diagnostic] File/Lesson extraction failed:', diagnosticReason);
+  const enrichedDiagnostic = buildAiAuthDiagnosticHint(diagnosticReason || 'שגיאת תקשורת או פענוח JSON');
+  console.error('[StudyHelp Diagnostic] File/Lesson extraction failed:', enrichedDiagnostic);
 
   let modal = document.getElementById('study-help-retry-modal');
   if (modal) modal.remove();
@@ -458,7 +486,7 @@ function showStudyHelpRetryModal(diagnosticReason, onRetry) {
         אל דאגה! לפעמים קובץ PDF מרובה עמודים לוקח עוד רגע לפענוח מלא מול השרת. אנחנו לא ממציאים שאלות שלא מופיעות בקובץ שלך.
       </p>
       <div class="study-retry-diagnostic-box">
-        <small>פרטי אבחון טכניים: ${formatCoachChatHtml(diagnosticReason || 'שגיאת תקשורת או פענוח JSON')}</small>
+        <small>פרטי אבחון טכניים: ${formatCoachChatHtml(enrichedDiagnostic)}</small>
       </div>
       <div class="study-celebration-actions" style="margin-top:1.2rem;">
         <button type="button" id="btn-retry-lesson-analysis" class="primary-btn study-create-unit-btn">
@@ -1450,19 +1478,21 @@ Return ONLY a valid JSON object matching this exact schema:
         if (hasNonEmptyBlueprintOutlines(textCandidate)) {
           parsedChunk = textCandidate;
         } else {
-          lastChunkError = `מיפוי טקסט ראשוני החזיר רשימה ריקה בעמודים ${ch.startPage}-${ch.endPage}`;
+          lastChunkError = buildAiAuthDiagnosticHint(`מיפוי טקסט ראשוני החזיר רשימה ריקה בעמודים ${ch.startPage}-${ch.endPage}`);
         }
       } catch (err) {
         if ((err && err.name === 'AbortError') || (session && session.isCancelled())) {
           return null;
         }
-        lastChunkError = err && err.message ? err.message : String(err);
+        lastChunkError = buildAiAuthDiagnosticHint(err && err.message ? err.message : String(err));
         console.warn(`[BeatGenerator] Text-first blueprint chunk ${cIdx + 1}/${chunks.length} fallback to vision:`, err);
       }
     }
 
-    // Only send page images (preferVision: true) when chunkText is sparse (CamScanner) OR if text-first returned empty outlines!
-    if (!parsedChunk && (!hasRichDigitalText || chunkHasVisuals)) {
+    // Only send page images (preferVision: true) when chunkText is sparse (CamScanner) OR if text-first returned empty outlines
+    // (skip redundant vision pass if every configured provider already failed with HTTP 401/403 auth errors)
+    const chainFailureAfterText = (typeof window !== 'undefined' && window.__lastAiChainFailure) || (typeof globalThis !== 'undefined' && globalThis.__lastAiChainFailure) || null;
+    if (!parsedChunk && !(chainFailureAfterText && chainFailureAfterText.allAuthFailed) && (!hasRichDigitalText || chunkHasVisuals)) {
       for (let attempt = 1; attempt <= 2; attempt++) {
         if (session && session.isCancelled()) return null;
         try {
@@ -1499,13 +1529,15 @@ Return ONLY a valid JSON object matching this exact schema:
             parsedChunk = candidate;
             break;
           } else {
-            lastChunkError = `מבנה JSON חסר בעמודים ${ch.startPage}-${ch.endPage}`;
+            lastChunkError = buildAiAuthDiagnosticHint(`מבנה JSON חסר בעמודים ${ch.startPage}-${ch.endPage}`);
+            const chainFail = (typeof window !== 'undefined' && window.__lastAiChainFailure) || (typeof globalThis !== 'undefined' && globalThis.__lastAiChainFailure) || null;
+            if (chainFail && chainFail.allAuthFailed) break;
           }
         } catch (err) {
           if ((err && err.name === 'AbortError') || (session && session.isCancelled())) {
             return null;
           }
-          lastChunkError = err && err.message ? err.message : String(err);
+          lastChunkError = buildAiAuthDiagnosticHint(err && err.message ? err.message : String(err));
           console.warn(`[BeatGenerator] Blueprint chunk ${cIdx + 1}/${chunks.length} attempt ${attempt} failed:`, err);
         }
       }
@@ -1515,8 +1547,9 @@ Return ONLY a valid JSON object matching this exact schema:
 
     if (!parsedChunk) {
       if (isFileUpload || hasAnyVisuals) {
+        const finalDiag = buildAiAuthDiagnosticHint(lastChunkError || 'שגיאת תקשורת');
         throw new Error(
-          `לא הצלחנו להשלים את קריאת עמודים ${ch.startPage}-${ch.endPage} (${lastChunkError || 'שגיאת תקשורת'}). נסה שוב כדי להבטיח כיסוי מלא של החומר.`
+          `לא הצלחנו להשלים את קריאת עמודים ${ch.startPage}-${ch.endPage} (${finalDiag}). נסה שוב כדי להבטיח כיסוי מלא של החומר.`
         );
       }
       continue;
@@ -1583,7 +1616,7 @@ Return ONLY a valid JSON object matching this exact schema:
       const offlineBlueprint = buildGroundedPastedTextBlueprint({ extractedText: cleanText, sourceLabel });
       if (offlineBlueprint) return offlineBlueprint;
     }
-    throw new Error(lastChunkError || 'המודל לא החזיר מושגים או שאלות מתוך העמודים שהועלו.');
+    throw new Error(buildAiAuthDiagnosticHint(lastChunkError || 'המודל לא החזיר מושגים או שאלות מתוך העמודים שהועלו.'));
   }
 
   const dateLabel = getTodayHebrewDateLabel();
@@ -6960,6 +6993,7 @@ if (typeof window !== 'undefined') {
   window.showStudyHelpLoadingOverlay = showStudyHelpLoadingOverlay;
   window.hideStudyHelpLoadingOverlay = hideStudyHelpLoadingOverlay;
   window.showStudyHelpRetryModal = showStudyHelpRetryModal;
+  window.buildAiAuthDiagnosticHint = buildAiAuthDiagnosticHint;
   window.openLessonPageViewerModal = openLessonPageViewerModal;
   window.generateDailyStudyUnitFromMaterial = generateDailyStudyUnitFromMaterial;
   window.renderStudyHelpRoadmap = renderStudyHelpRoadmap;
