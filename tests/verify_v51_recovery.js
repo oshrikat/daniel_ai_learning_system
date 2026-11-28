@@ -10,6 +10,7 @@
 
 const assert = require('assert');
 const { execFileSync } = require('child_process');
+const { webcrypto } = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
@@ -203,6 +204,9 @@ function createAppSandbox() {
       error: () => {}
     },
     performance: { now: () => Date.now() },
+    crypto: globalThis.crypto || webcrypto,
+    TextEncoder,
+    TextDecoder,
     setTimeout,
     clearTimeout,
     AbortController,
@@ -247,6 +251,7 @@ function createAppSandbox() {
     'src/db/custom/CustomRestRepo.js',
     'src/db/DatabaseManager.js',
     'src/state/store.js',
+    'src/core/keyVault.js',
     'src/services/ai/geminiService.js',
     'src/services/ai/groqService.js',
     'src/services/ai/openRouterService.js',
@@ -273,6 +278,8 @@ function createAppSandbox() {
       isLocalPythonServerHost,
       DatabaseManager,
       LocalRepo,
+      KeyVault,
+      isValidGeminiModelId,
       callGeminiAPI,
       callGrokAPI,
       callOpenRouterAPI,
@@ -1002,14 +1009,170 @@ async function runVerificationSuite() {
     results.push('[Gate 8 - Python/JS Compilation, Gitignore Hygiene & Full Suite Integrity] PASSED');
   }
 
+  // =========================================================================
+  // [Gate 9 - v5.2 Resilience: 401 Early-Exit, Vision Guard, OpenRouter 402, DB Auth Pause, KeyVault & Track Tabs]
+  // =========================================================================
+  {
+    // (a) Legacy gemini-3.6-flash in localStorage is filtered out, purged, and never called
+    assert.strictEqual(X.isValidGeminiModelId('gemini-3.6-flash'), false);
+    assert.strictEqual(X.isValidGeminiModelId('gemini-2.5-flash-lite'), true);
+    env.localStorageMock.clear();
+    env.localStorageMock.setItem('verified_gemini_model', 'gemini-3.6-flash');
+    X.appState.apiConfig = {
+      geminiKey: 'MOCK_GEM_VALID',
+      groqKey: '',
+      openrouterKey: '',
+      verifiedGeminiModel: 'gemini-3.6-flash',
+      verifiedGeminiModels: ['gemini-3.8-flash', 'gemini-2.5-flash-lite']
+    };
+    const gemUrls = [];
+    env.setFetchHandler(async (url) => {
+      gemUrls.push(url);
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return { candidates: [{ content: { parts: [{ text: 'תשובה נקייה' }] } }] };
+        }
+      };
+    });
+    const gemOut = await X.callMultiTierAI('שלום', { inlineImages: [], preferVision: false });
+    assert.strictEqual(gemOut, 'תשובה נקייה');
+    assert.strictEqual(gemUrls.some((u) => /gemini-3\.[5678]/i.test(u)), false, 'Legacy gemini-3.6-flash must NEVER be called');
+    assert.notStrictEqual(env.localStorageMock.getItem('verified_gemini_model'), 'gemini-3.6-flash');
+
+    // (b) HTTP 401 triggers immediate early-exit per provider tier after 1 request
+    env.localStorageMock.clear();
+    X.appState.apiConfig = {
+      geminiKey: 'MOCK_GEM_401',
+      groqKey: 'gsk_401',
+      openrouterKey: 'MOCK_OR_401',
+      verifiedOpenRouterModels: ['qwen/qwen-2.5:free'],
+      verifiedGeminiModels: ['gemini-2.5-flash', 'gemini-2.5-flash-lite']
+    };
+    const auth401Hits = { gemini: 0, groq: 0, openrouter: 0 };
+    env.setFetchHandler(async (url) => {
+      if (url.includes('generativelanguage.googleapis.com')) auth401Hits.gemini++;
+      else if (url.includes('api.groq.com')) auth401Hits.groq++;
+      else if (url.includes('openrouter.ai')) auth401Hits.openrouter++;
+      return { ok: false, status: 401, async json() { return {}; } };
+    });
+    const authFailOut = await X.callMultiTierAI('פענח עמוד', {
+      inlineImages: [{ mimeType: 'image/jpeg', data: 'QUJD' }],
+      preferVision: true,
+      extractedText: 'טקסט חלופי'
+    });
+    assert.strictEqual(authFailOut, '');
+    assert.deepStrictEqual(auth401Hits, { gemini: 1, groq: 1, openrouter: 1 }, 'Must break immediately after 1 HTTP 401 per provider');
+    assert.strictEqual(env.sandbox.window.__lastAiChainFailure?.allAuthFailed, true);
+
+    // (c) openai/gpt-oss-20b is excluded from Groq Vision calls
+    X.appState.apiConfig = {
+      geminiKey: '',
+      groqKey: 'gsk_vis1',
+      openrouterKey: '',
+      verifiedGroqModel: 'openai/gpt-oss-20b',
+      verifiedGroqVisionModel: 'openai/gpt-oss-20b',
+      verifiedGroqVisionModels: ['openai/gpt-oss-20b', 'llama-3.3-70b-versatile', 'meta-llama/llama-4-scout-17b-16e-instruct']
+    };
+    const visionModelsUsed = [];
+    env.setFetchHandler(async (_url, opts) => {
+      visionModelsUsed.push(JSON.parse(opts.body).model);
+      return { ok: true, status: 200, async json() { return { choices: [{ message: { content: 'תקין' } }] }; } };
+    });
+    await X.callMultiTierAI('סרוק תמונה', { inlineImages: [{ mimeType: 'image/jpeg', data: 'QUJD' }], preferVision: true });
+    assert.strictEqual(visionModelsUsed.includes('openai/gpt-oss-20b'), false, 'openai/gpt-oss-20b must NEVER run in Groq Vision mode');
+    assert.deepStrictEqual(visionModelsUsed, ['meta-llama/llama-4-scout-17b-16e-instruct']);
+
+    // (d) OpenRouter HTTP 402 triggers automatic maxTokens: 1200 retry on same model
+    env.localStorageMock.clear();
+    X.appState.apiConfig = { geminiKey: '', groqKey: '', openrouterKey: 'MOCK_OR_402' };
+    const or402Sequence = [];
+    env.setFetchHandler(async (_url, opts) => {
+      const body = JSON.parse(opts.body);
+      or402Sequence.push({ model: body.model, max_tokens: body.max_tokens });
+      if (body.model === 'openrouter/free' && body.max_tokens > 1200) {
+        return { ok: false, status: 402, async json() { return {}; } };
+      }
+      if (body.model === 'openrouter/free' && body.max_tokens === 1200) {
+        return { ok: true, status: 200, async json() { return { choices: [{ message: { content: 'תגובה מ-1200 טוקנים' } }] }; } };
+      }
+      return { ok: false, status: 404, async json() { return {}; } };
+    });
+    const or402Res = await X.callMultiTierAI('שלום', { inlineImages: [], preferVision: false, maxTokens: 8192 });
+    assert.strictEqual(or402Res, 'תגובה מ-1200 טוקנים');
+    assert.deepStrictEqual(or402Sequence, [
+      { model: 'openrouter/free', max_tokens: 8192 },
+      { model: 'openrouter/free', max_tokens: 1200 }
+    ]);
+
+    // (e) DatabaseManager auto-pauses cloud sync on HTTP 401 (_cloudAuthPaused === true)
+    await X.DatabaseManager.init({
+      activeProviderType: 'github',
+      providerConfigs: { github: { token: 'MOCK_GH_401', gistId: 'gist_expired_v52', filename: 'daniel_ai_cloud_state.json' } }
+    });
+    let ghHitCount = 0;
+    env.setFetchHandler(async (url) => {
+      if (url.includes('api.github.com')) {
+        ghHitCount++;
+        return { ok: false, status: 401, async json() { return { message: 'Bad credentials' }; } };
+      }
+      return { ok: false, status: 404, async json() { return {}; } };
+    });
+    await X.DatabaseManager.loadFullState();
+    assert.strictEqual(X.DatabaseManager._cloudAuthPaused, true, 'DatabaseManager must set _cloudAuthPaused = true on HTTP 401');
+    assert.strictEqual(X.DatabaseManager.syncStatus.state, 'auth_error');
+    const hitsAfterPause = ghHitCount;
+    await X.DatabaseManager.flushCloudSync({ activeTrackId: 'study_help', studyHelpUnits: [] });
+    assert.strictEqual(ghHitCount, hitsAfterPause, 'No further GitHub calls once _cloudAuthPaused is true');
+    X.DatabaseManager.resetToLocalOfflineFirst();
+
+    // (f) KeyVault encryptKeysPayload & decryptKeysPayload round-trip + wrong passphrase error
+    const vaultInputKeys = {
+      geminiKey: 'MOCK_V52_GEM',
+      groqKey: 'gsk_v52_test',
+      openrouterKey: 'MOCK_V52_OR'
+    };
+    const encryptedVault = await X.KeyVault.encryptKeysPayload(vaultInputKeys, 'PassV52!#');
+    assert.strictEqual(encryptedVault.format, 'ADAPTIVE_LEARNING_VAULT_V1');
+    assert.strictEqual(encryptedVault.alg, 'AES-256-GCM');
+    assert.strictEqual(encryptedVault.iterations, 150000);
+    const decryptedVault = await X.KeyVault.decryptKeysPayload(encryptedVault, 'PassV52!#');
+    assert.deepStrictEqual({ ...decryptedVault }, vaultInputKeys);
+    await assert.rejects(
+      X.KeyVault.decryptKeysPayload(encryptedVault, 'WrongPass!99'),
+      (err) => err && err.message === 'סיסמת המאסטר שגויה או שהקובץ פגום.'
+    );
+
+    // Track tabs CSS layout & index.html ?v=5.2 cache-busting check
+    const mainCssSrc = readRepoFile('styles/main.css');
+    const trackNavMatch = mainCssSrc.match(/#track-nav-container[\s\S]*?\.track-tabs-nav\s*\{([^}]*)\}/);
+    assert.ok(trackNavMatch, '#track-nav-container / .track-tabs-nav CSS rule must exist in styles/main.css');
+    assert.ok(/flex-wrap\s*:\s*wrap\s*;/.test(trackNavMatch[1]), '#track-nav-container must use flex-wrap: wrap;');
+    assert.ok(/justify-content\s*:\s*center\s*;/.test(trackNavMatch[1]), '#track-nav-container must use justify-content: center;');
+    assert.ok(/overflow-x\s*:\s*visible\s*;/.test(trackNavMatch[1]), '#track-nav-container must use overflow-x: visible;');
+
+    const indexHtmlSrc = readRepoFile('index.html');
+    const localAssetRefs = [
+      ...indexHtmlSrc.matchAll(/<link[^>]+rel="stylesheet"[^>]+href="((?:styles)\/[^"]+)"/g),
+      ...indexHtmlSrc.matchAll(/<script[^>]+src="((?:data|src)\/[^"]+)"/g)
+    ].map((m) => m[1]);
+    assert.ok(localAssetRefs.length >= 25, 'All local stylesheets and scripts in index.html must be checked');
+    for (const ref of localAssetRefs) {
+      assert.ok(ref.endsWith('?v=5.2'), `Local asset in index.html must use ?v=5.2 cache-busting, found: ${ref}`);
+    }
+
+    results.push('[Gate 9 - v5.2 Resilience (401 Early-Exit, Vision Guard, 402 Retry, DB Pause, KeyVault & UI/Cache)] PASSED');
+  }
+
   console.log('================================================================');
-  console.log('v5.1 FULL SELF-HEALING AUDIT & E2E VERIFICATION SUITE');
+  console.log('v5.2 FULL SELF-HEALING AUDIT & E2E VERIFICATION SUITE');
   console.log('================================================================');
   for (const line of results) {
     console.log('✅ ' + line);
   }
   console.log('----------------------------------------------------------------');
-  console.log(`TOTAL: ${results.length}/8 AUDIT GATES PASSED (100%)`);
+  console.log(`TOTAL: ${results.length}/9 AUDIT GATES PASSED (100%)`);
   console.log('================================================================');
 }
 

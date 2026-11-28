@@ -2132,26 +2132,31 @@ button {
 /* ==========================================================================
    Dynamic Track Registry Tabs (מסלולי לימוד)
    ========================================================================== */
+#track-nav-container,
 .track-tabs-nav {
   display: flex;
-  gap: 0.75rem;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.6rem;
+  overflow-x: visible;
   margin-bottom: 1.5rem;
   background: var(--bg-card);
   padding: 0.6rem;
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-sm);
   border: 1px solid var(--locked-border);
-  overflow-x: auto;
-  scrollbar-width: thin;
 }
 
 .track-tab-btn {
   display: flex;
   align-items: center;
-  gap: 0.65rem;
-  padding: 0.75rem 1.4rem;
+  justify-content: center;
+  gap: 0.55rem;
+  padding: 0.65rem 1.05rem;
+  flex: 0 1 auto;
+  max-width: 100%;
   font-family: var(--font-family);
-  font-size: 1.05rem;
+  font-size: 0.98rem;
   font-weight: 700;
   color: var(--text-secondary);
   background: transparent;
