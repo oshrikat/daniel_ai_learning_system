@@ -385,6 +385,89 @@ async function syncEnvKeysFromServer() {
 // 1b. גישור שכבת מסד הנתונים התלת-שכבתית (DatabaseManager Bridge & Cloud Sync)
 // ============================================================================
 
+const RETIRED_DEAD_GIST_IDS = new Set(['020970f3ea15d4744d5d534519466f1b']);
+
+function cleanDeadGistFromConfigAndStorage(baseCfg) {
+  const base = (baseCfg && typeof baseCfg === 'object') ? { ...baseCfg } : { activeProvider: 'local' };
+  let savedMgr = null;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const rawMgr = localStorage.getItem('DANIEL_AI_DB_CONFIG_V1');
+      if (rawMgr) savedMgr = JSON.parse(rawMgr);
+    }
+  } catch (_e) {}
+
+  const candidateGistIds = [
+    cleanApiKey(base.githubGistId || ''),
+    cleanApiKey(base.providerConfigs?.github?.gistId || ''),
+    cleanApiKey(typeof appState !== 'undefined' ? appState?.dbConfig?.githubGistId || '' : ''),
+    cleanApiKey(savedMgr?.providerConfigs?.github?.gistId || ''),
+    cleanApiKey(savedMgr?.githubGistId || '')
+  ].filter(Boolean);
+
+  const hasDeadGist = candidateGistIds.some(id => RETIRED_DEAD_GIST_IDS.has(id));
+  if (!hasDeadGist) {
+    return { cleaned: false, config: base };
+  }
+
+  base.activeProvider = 'local';
+  base.githubToken = '';
+  base.githubGistId = '';
+  base.lastSyncedAt = null;
+
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const nextMgr = (savedMgr && typeof savedMgr === 'object') ? { ...savedMgr } : {};
+      nextMgr.activeProviderType = 'local';
+      nextMgr.providerConfigs = {
+        ...(nextMgr.providerConfigs || {}),
+        local: { ...(nextMgr.providerConfigs?.local || {}) },
+        github: {
+          ...(nextMgr.providerConfigs?.github || {}),
+          filename: nextMgr.providerConfigs?.github?.filename || 'daniel_ai_cloud_state.json',
+          token: '',
+          gistId: ''
+        },
+        firebase: { ...(nextMgr.providerConfigs?.firebase || {}) },
+        custom: { ...(nextMgr.providerConfigs?.custom || {}) }
+      };
+      delete nextMgr.githubGistId;
+      delete nextMgr.githubToken;
+      localStorage.setItem('DANIEL_AI_DB_CONFIG_V1', JSON.stringify(nextMgr));
+    }
+  } catch (_e) {}
+
+  const dm = (typeof window !== 'undefined' && window.DatabaseManager)
+    ? window.DatabaseManager
+    : (typeof DatabaseManager !== 'undefined' ? DatabaseManager : null);
+  if (dm && typeof dm === 'object') {
+    if (dm._syncTimer) {
+      clearTimeout(dm._syncTimer);
+      dm._syncTimer = null;
+    }
+    dm._pendingStateSnapshot = null;
+    dm._cloudAuthPaused = false;
+    dm.activeProviderType = 'local';
+    if (!dm.providerConfigs || typeof dm.providerConfigs !== 'object') {
+      dm.providerConfigs = {};
+    }
+    dm.providerConfigs.github = {
+      ...(dm.providerConfigs.github || {}),
+      token: '',
+      gistId: ''
+    };
+    if (dm.providers?.github?.config) {
+      dm.providers.github.config.token = '';
+      dm.providers.github.config.gistId = '';
+    }
+    if (typeof dm._emitStatus === 'function') {
+      dm._emitStatus({ state: 'idle', lastSyncedAt: null, lastError: null });
+    }
+  }
+
+  return { cleaned: true, config: base };
+}
+
 function normalizeDbConfig(rawCfg) {
   const base = {
     activeProvider: 'local',
@@ -421,7 +504,7 @@ function normalizeDbConfig(rawCfg) {
   base.customApiKey = cleanApiKey(src.customApiKey || mgrConfigs.custom?.apiKey || '');
   base.lastSyncedAt = src.lastSyncedAt || null;
 
-  return base;
+  return cleanDeadGistFromConfigAndStorage(base).config;
 }
 
 function toDatabaseManagerInitOptions(dbCfg) {
@@ -1062,13 +1145,17 @@ function performSmartMergeAndMigration(options = {}) {
         }
       }
     }
-    appState.dbConfig = normalizeDbConfig(appState.dbConfig);
+    const deadCheck = cleanDeadGistFromConfigAndStorage(normalizeDbConfig(appState.dbConfig));
+    appState.dbConfig = deadCheck.config;
     appState.deletedUnitIds = Array.isArray(appState.deletedUnitIds) ? appState.deletedUnitIds : [];
     appState.unitOverrides = (appState.unitOverrides && typeof appState.unitOverrides === 'object') ? appState.unitOverrides : {};
     appState.trackProgress = appState.trackProgress || { general: [], accounting: [], study_help: [] };
     appState.trackProgress.study_help = appState.trackProgress.study_help || [];
     appState.studyHelpUnits = Array.isArray(appState.studyHelpUnits) ? appState.studyHelpUnits : [];
     appState.accountingSummaryExams = Array.isArray(appState.accountingSummaryExams) ? appState.accountingSummaryExams : [];
+    if (deadCheck.cleaned) {
+      saveAppState({ skipTimestampBump: true, skipCloudSync: true });
+    }
   } catch (err) {
     console.error('Critical error in smart merge and migration:', err);
   }
@@ -1271,8 +1358,13 @@ async function syncCloudDatabaseOnStartup(options = {}) {
 
 if (typeof window !== 'undefined') {
   window.syncCloudDatabaseOnStartup = syncCloudDatabaseOnStartup;
+  window.performSmartMergeAndMigration = performSmartMergeAndMigration;
   window.normalizeDbConfig = normalizeDbConfig;
   window.toDatabaseManagerInitOptions = toDatabaseManagerInitOptions;
+}
+if (typeof globalThis !== 'undefined') {
+  globalThis.performSmartMergeAndMigration = performSmartMergeAndMigration;
+  globalThis.normalizeDbConfig = normalizeDbConfig;
 }
 
 if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {

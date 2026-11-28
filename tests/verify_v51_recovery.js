@@ -271,6 +271,7 @@ function createAppSandbox() {
       STORAGE_KEY,
       appState,
       saveAppState,
+      performSmartMergeAndMigration,
       syncEnvKeysFromServer,
       syncCloudDatabaseOnStartup,
       deleteUnitFromAnyTrack,
@@ -1126,6 +1127,52 @@ async function runVerificationSuite() {
     await X.DatabaseManager.flushCloudSync({ activeTrackId: 'study_help', studyHelpUnits: [] });
     assert.strictEqual(ghHitCount, hitsAfterPause, 'No further GitHub calls once _cloudAuthPaused is true');
     X.DatabaseManager.resetToLocalOfflineFirst();
+
+    // (e2) Dead-Gist auto-cleanup preserves 100% of study units, progress, stars, checkpoints & notes
+    env.localStorageMock.clear();
+    env.localStorageMock.setItem(
+      'DANIEL_AI_DB_CONFIG_V1',
+      JSON.stringify({
+        activeProviderType: 'github',
+        providerConfigs: {
+          local: {},
+          github: {
+            token: 'MOCK_EXPIRED_TOKEN',
+            gistId: '020970f3ea15d4744d5d534519466f1b',
+            filename: 'daniel_ai_cloud_state.json'
+          }
+        }
+      })
+    );
+    env.localStorageMock.setItem(
+      'DANIEL_AI_V3_CLEAN',
+      JSON.stringify({
+        activeTrackId: 'study_help',
+        dbConfig: {
+          activeProvider: 'github',
+          githubToken: 'MOCK_EXPIRED_TOKEN',
+          githubGistId: '020970f3ea15d4744d5d534519466f1b'
+        },
+        trackProgress: { general: ['unit_1'], accounting: ['acc_2'], study_help: ['sh_1'] },
+        studyHelpUnits: [{ id: 'sh_1', title: 'שיעור חשוב של הלומד', completed: false }],
+        studyHelpStats: { streakDays: 5, lastStudyDate: '2026-11-28', totalStars: 42, lessonsCompleted: 3 },
+        caregiverNotes: [{ text: 'הערת מעקב שמורה' }],
+        checkpoints: [{ id: 'cp_1', isPassed: true, lastScore: 95 }]
+      })
+    );
+    X.performSmartMergeAndMigration({ skipCloudSync: true });
+    assert.strictEqual(X.appState.dbConfig.activeProvider, 'local');
+    assert.strictEqual(X.appState.dbConfig.githubToken, '');
+    assert.strictEqual(X.appState.dbConfig.githubGistId, '');
+    const cleanedDbCfg = JSON.parse(env.localStorageMock.getItem('DANIEL_AI_DB_CONFIG_V1'));
+    assert.strictEqual(cleanedDbCfg.activeProviderType, 'local');
+    assert.strictEqual(cleanedDbCfg.providerConfigs.github.token, '');
+    assert.strictEqual(cleanedDbCfg.providerConfigs.github.gistId, '');
+    assert.strictEqual(X.appState.studyHelpUnits.length, 1);
+    assert.strictEqual(X.appState.studyHelpUnits[0].title, 'שיעור חשוב של הלומד');
+    assert.strictEqual(X.appState.studyHelpStats.totalStars, 42);
+    assert.deepStrictEqual(X.appState.trackProgress.accounting, ['acc_2']);
+    assert.strictEqual(X.appState.caregiverNotes[0].text, 'הערת מעקב שמורה');
 
     // (f) KeyVault encryptKeysPayload & decryptKeysPayload round-trip + wrong passphrase error
     const vaultInputKeys = {
