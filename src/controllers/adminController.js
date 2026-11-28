@@ -1267,6 +1267,232 @@ function renderDatabaseSwitcherSettings() {
   }
 }
 
+/**
+ * מרנדר את כרטיס הכספת המוצפנת להעברת מפתחות API מאובטחת בין מחשבים (`src/core/keyVault.js`).
+ */
+function renderEncryptedKeyVaultCard({ geminiInput, groqInput, orInput } = {}) {
+  const settingsPanel = document.getElementById('adm-settings');
+  if (!settingsPanel && !geminiInput && !groqInput && !orInput) return;
+
+  let vaultCard = document.getElementById('adm-key-vault-card');
+  if (!vaultCard) {
+    vaultCard = document.createElement('div');
+    vaultCard.id = 'adm-key-vault-card';
+    vaultCard.className = 'cg-section';
+    vaultCard.style.cssText =
+      'margin-top: 1.5rem; background: #f8fafc; border: 1.5px solid #cbd5e1; border-right: 4px solid #0284c7; border-radius: 12px; padding: 1.15rem 1.25rem;';
+    vaultCard.innerHTML = `
+      <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 0.45rem;">
+        <h4 style="margin: 0; font-size: 1.05rem;">🔐 העברת מפתחות מאובטחת בין מחשבים (כספת מוצפנת)</h4>
+        <span class="badge-tag" style="background: #e0f2fe; color: #0369a1; font-weight: 700;">AES-256-GCM מקומי</span>
+      </div>
+      <p class="cg-desc" style="margin: 0 0 0.9rem 0; font-size: 0.9rem; line-height: 1.5;">
+        ייצא קובץ מוצפן בסיסמת מאסטר מהמחשב הנוכחי, וטען אותו במחשב אחר תוך שניות — בלי לשמור מפתחות גלויים בענן או ב-Git.
+      </p>
+      <div class="setting-item" style="flex-direction: column; align-items: stretch; gap: 0.75rem; background: #ffffff; padding: 0.9rem; border-radius: 10px;">
+        <div>
+          <label for="cfg-vault-passphrase" style="display: block; font-weight: 700; font-size: 0.9rem; margin-bottom: 0.35rem;">🗝️ סיסמת מאסטר (לפחות 4 תווים — אינה נשמרת במערכת):</label>
+          <input type="password" id="cfg-vault-passphrase" class="styled-input" style="width: 100%;" placeholder="בחר/הקש סיסמת מאסטר קצרה..." autocomplete="off">
+        </div>
+        <div style="display: flex; gap: 0.75rem; flex-wrap: wrap;">
+          <button type="button" id="btn-vault-export" class="primary-btn" style="background-color: #0369a1;">
+            <span>📤 ייצא קובץ מפתחות מוצפן</span>
+          </button>
+          <button type="button" id="btn-vault-import" class="secondary-btn">
+            <span>📥 ייבא קובץ מפתחות מוצפן</span>
+          </button>
+          <input type="file" id="cfg-vault-file-input" accept=".json" style="display: none;">
+        </div>
+        <div id="cfg-vault-status" style="display: none; padding: 0.65rem 0.9rem; border-radius: 8px; font-size: 0.9rem; line-height: 1.5;"></div>
+      </div>
+    `;
+
+    const saveKeysBtn = document.getElementById('cfg-save-keys-btn');
+    const apiSection =
+      geminiInput?.closest?.('.cg-section') ||
+      groqInput?.closest?.('.cg-section') ||
+      orInput?.closest?.('.cg-section') ||
+      saveKeysBtn?.closest?.('.cg-section') ||
+      null;
+    const dbSection = document.getElementById('adm-db-switcher-section');
+
+    if (apiSection && apiSection.parentElement && typeof apiSection.parentElement.insertBefore === 'function') {
+      apiSection.parentElement.insertBefore(vaultCard, apiSection.nextSibling || dbSection || null);
+    } else if (dbSection && dbSection.parentElement && typeof dbSection.parentElement.insertBefore === 'function') {
+      dbSection.parentElement.insertBefore(vaultCard, dbSection);
+    } else if (settingsPanel && typeof settingsPanel.appendChild === 'function') {
+      settingsPanel.appendChild(vaultCard);
+    }
+  }
+
+  const passInput = document.getElementById('cfg-vault-passphrase');
+  const exportVaultBtn = document.getElementById('btn-vault-export');
+  const importVaultBtn = document.getElementById('btn-vault-import');
+  const vaultFileInput = document.getElementById('cfg-vault-file-input');
+  const vaultStatusBox = document.getElementById('cfg-vault-status');
+
+  const showVaultStatus = (type, message) => {
+    if (!vaultStatusBox) return;
+    vaultStatusBox.style.display = 'block';
+    if (type === 'success') {
+      vaultStatusBox.style.backgroundColor = '#ecfdf5';
+      vaultStatusBox.style.color = '#065f46';
+      vaultStatusBox.style.border = '1px solid #a7f3d0';
+    } else {
+      vaultStatusBox.style.backgroundColor = '#fef2f2';
+      vaultStatusBox.style.color = '#991b1b';
+      vaultStatusBox.style.border = '1px solid #fecaca';
+    }
+    vaultStatusBox.textContent = message;
+  };
+
+  if (exportVaultBtn) {
+    exportVaultBtn.onclick = async () => {
+      const vaultApi = (typeof KeyVault !== 'undefined' && KeyVault) || (typeof window !== 'undefined' ? window.KeyVault : null);
+      if (!vaultApi || typeof vaultApi.encryptKeysPayload !== 'function') {
+        showVaultStatus('error', 'מודול ההצפנה KeyVault אינו טעון בדף.');
+        return;
+      }
+      const passphrase = passInput ? String(passInput.value || '') : '';
+      if (passphrase.length < 4) {
+        showVaultStatus('error', 'נא להזין סיסמת מאסטר קצרה באורך 4 תווים לפחות.');
+        if (passInput && typeof passInput.focus === 'function') passInput.focus();
+        return;
+      }
+
+      const geminiVal = cleanApiKey(geminiInput?.value || appState.apiConfig?.geminiKey || localStorage.getItem('gemini_api_key') || '');
+      const groqVal = cleanApiKey(groqInput?.value || appState.apiConfig?.groqKey || localStorage.getItem('groq_api_key') || '');
+      const orVal = cleanApiKey(orInput?.value || appState.apiConfig?.openrouterKey || localStorage.getItem('openrouter_api_key') || '');
+
+      if (!geminiVal && !groqVal && !orVal) {
+        showVaultStatus('error', 'לא נמצאו מפתחות API להצפנה — הזן לפחות מפתח אחד לפני הייצוא.');
+        return;
+      }
+
+      exportVaultBtn.disabled = true;
+      try {
+        const encryptedVault = await vaultApi.encryptKeysPayload(
+          { geminiKey: geminiVal, groqKey: groqVal, openrouterKey: orVal },
+          passphrase
+        );
+        const serializedVault = JSON.stringify(encryptedVault, null, 2);
+        const a = document.createElement('a');
+        let objectUrl = '';
+        if (typeof Blob !== 'undefined' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+          objectUrl = URL.createObjectURL(new Blob([serializedVault], { type: 'application/json' }));
+          a.setAttribute('href', objectUrl);
+        } else {
+          a.setAttribute('href', 'data:application/json;charset=utf-8,' + encodeURIComponent(serializedVault));
+        }
+        a.setAttribute('download', 'learning_keys.vault.json');
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        if (objectUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+          setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+        }
+
+        showVaultStatus('success', '🔐 קובץ הכספת המוצפן learning_keys.vault.json הורד בהצלחה!');
+        if (typeof SoundService !== 'undefined' && typeof SoundService.playSuccessSound === 'function') {
+          SoundService.playSuccessSound();
+        }
+        if (typeof showToast === 'function') {
+          showToast('קובץ המפתחות המוצפן הורד בהצלחה! 📤');
+        }
+      } catch (err) {
+        showVaultStatus('error', err?.message || 'שגיאה בהצפנת קובץ המפתחות.');
+      } finally {
+        exportVaultBtn.disabled = false;
+      }
+    };
+  }
+
+  if (importVaultBtn && vaultFileInput) {
+    importVaultBtn.onclick = () => {
+      const passphrase = passInput ? String(passInput.value || '') : '';
+      if (passphrase.length < 4) {
+        showVaultStatus('error', 'נא להזין תחילה את סיסמת המאסטר ששימשה להצפנת הקובץ.');
+        if (passInput && typeof passInput.focus === 'function') passInput.focus();
+        return;
+      }
+      vaultFileInput.value = '';
+      vaultFileInput.click();
+    };
+
+    vaultFileInput.onchange = async (e) => {
+      const file = e?.target?.files?.[0];
+      if (!file) return;
+
+      const vaultApi = (typeof KeyVault !== 'undefined' && KeyVault) || (typeof window !== 'undefined' ? window.KeyVault : null);
+      if (!vaultApi || typeof vaultApi.decryptKeysPayload !== 'function') {
+        showVaultStatus('error', 'מודול הפענוח KeyVault אינו טעון בדף.');
+        return;
+      }
+
+      const passphrase = passInput ? String(passInput.value || '') : '';
+      try {
+        const rawText = typeof file.text === 'function'
+          ? await file.text()
+          : await new Promise((resolve, reject) => {
+              const reader = new FileReader();
+              reader.onload = () => resolve(String(reader.result || ''));
+              reader.onerror = () => reject(new Error('כשל בקריאת הקובץ.'));
+              reader.readAsText(file);
+            });
+
+        const decrypted = await vaultApi.decryptKeysPayload(JSON.parse(rawText), passphrase);
+        const freshGemini = cleanApiKey(decrypted.geminiKey || '');
+        const freshGroq = cleanApiKey(decrypted.groqKey || '');
+        const freshOr = cleanApiKey(decrypted.openrouterKey || '');
+
+        if (!appState.apiConfig || typeof appState.apiConfig !== 'object') {
+          appState.apiConfig = {};
+        }
+        appState.apiConfig.geminiKey = freshGemini;
+        appState.apiConfig.groqKey = freshGroq;
+        appState.apiConfig.openrouterKey = freshOr;
+        appState.apiConfig.verifiedGeminiModel = '';
+        appState.apiConfig.verifiedGeminiModels = [];
+        appState.apiConfig.verifiedGroqModel = '';
+        appState.apiConfig.verifiedOpenRouterModel = '';
+
+        localStorage.setItem('gemini_api_key', freshGemini);
+        localStorage.setItem('groq_api_key', freshGroq);
+        localStorage.setItem('openrouter_api_key', freshOr);
+        localStorage.removeItem('verified_gemini_model');
+
+        if (typeof window !== 'undefined') window.__lastAiChainFailure = null;
+        if (typeof globalThis !== 'undefined') globalThis.__lastAiChainFailure = null;
+
+        if (geminiInput) geminiInput.value = freshGemini;
+        if (groqInput) groqInput.value = freshGroq;
+        if (orInput) orInput.value = freshOr;
+
+        if (typeof saveAppState === 'function') {
+          saveAppState();
+        }
+
+        showVaultStatus('success', '🔐 המפתחות פוענחו ונטענו בהצלחה במחשב זה! כעת כל ספקי ה-AI מעודכנים ומוכנים.');
+        if (typeof SoundService !== 'undefined' && typeof SoundService.playSuccessSound === 'function') {
+          SoundService.playSuccessSound();
+        }
+        if (typeof showToast === 'function') {
+          showToast('המפתחות פוענחו ונטענו בהצלחה במחשב זה! 🔐', 'success');
+        }
+      } catch (err) {
+        const errMsg = err?.message || 'סיסמת המאסטר שגויה או שהקובץ פגום.';
+        showVaultStatus('error', errMsg);
+        if (typeof SoundService !== 'undefined' && typeof SoundService.playErrorSound === 'function') {
+          SoundService.playErrorSound();
+        }
+        if (typeof showToast === 'function') {
+          showToast(errMsg, 'error');
+        }
+      }
+    };
+  }
+}
+
 function renderAdminSettings() {
   const groqInput = document.getElementById('cfg-groq-key');
   const geminiInput = document.getElementById('cfg-gemini-key');
@@ -1468,6 +1694,9 @@ function renderAdminSettings() {
       }
     };
   }
+
+  // Encrypted Cross-Device API Key Vault Card (below API keys inputs)
+  renderEncryptedKeyVaultCard({ geminiInput, groqInput, orInput });
 
   // 3-Tier Database Switcher Section
   renderDatabaseSwitcherSettings();
