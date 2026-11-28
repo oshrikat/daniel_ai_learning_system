@@ -48,6 +48,32 @@ class GithubRepo extends IDatabaseRepo {
   }
 
   /**
+   * Returns true for GitHub REST HTTP 401/403 token expiration or revocation responses.
+   * @param {number} status
+   * @returns {boolean}
+   */
+  _isAuthStatus(status) {
+    return status === 401 || status === 403;
+  }
+
+  /**
+   * Notifies `DatabaseManager` on HTTP 401/403 during sync/load so cloud sync auto-pauses
+   * cleanly without spamming learner-facing toasts.
+   * @param {number} status
+   * @param {string} detail
+   */
+  _notifyDbAuthError(status, detail = 'GitHub API auth failed') {
+    if (
+      typeof DatabaseManager !== 'undefined' &&
+      DatabaseManager &&
+      DatabaseManager.activeProviderType === 'github' &&
+      typeof DatabaseManager.handleProviderAuthError === 'function'
+    ) {
+      DatabaseManager.handleProviderAuthError('github', `${detail} (HTTP ${status})`);
+    }
+  }
+
+  /**
    * Builds GitHub REST API v2022-11-28 headers.
    * @param {string} token
    * @returns {object}
@@ -91,7 +117,9 @@ class GithubRepo extends IDatabaseRepo {
     );
 
     if (!listRes.ok) {
-      throw new Error(`GitHub Gists API שגיאת הרשאה או חיבור (HTTP ${listRes.status})`);
+      const err = new Error(`GitHub Gists API שגיאת הרשאה או חיבור (HTTP ${listRes.status})`);
+      err.status = listRes.status;
+      throw err;
     }
 
     const gistsList = await listRes.json();
@@ -136,7 +164,9 @@ class GithubRepo extends IDatabaseRepo {
     );
 
     if (!createRes.ok) {
-      throw new Error(`כשל ביצירת Gist פרטי חדש ב-GitHub (HTTP ${createRes.status})`);
+      const err = new Error(`כשל ביצירת Gist פרטי חדש ב-GitHub (HTTP ${createRes.status})`);
+      err.status = createRes.status;
+      throw err;
     }
 
     const createdGist = await createRes.json();
@@ -168,13 +198,7 @@ class GithubRepo extends IDatabaseRepo {
       let createdNew = false;
       let gistData = null;
 
-      if (!this.config.gistId) {
-        const discovery = await this._discoverOrCreateGist({ createIfMissing: true });
-        createdNew = discovery.created;
-        gistData = discovery.gist;
-      }
-
-      if (!gistData && this.config.gistId) {
+      if (this.config.gistId) {
         const res = await IDatabaseRepo.fetchWithTimeout(
           `${GITHUB_GISTS_API_BASE}/${encodeURIComponent(this.config.gistId)}`,
           {
@@ -183,15 +207,28 @@ class GithubRepo extends IDatabaseRepo {
           },
           15000
         );
-        if (!res.ok) {
+        if (res.status === 404) {
+          // Stale or deleted Gist ID: clear it and fall back to discovery/creation
+          this.config.gistId = '';
+          const discovery = await this._discoverOrCreateGist({ createIfMissing: true });
+          createdNew = discovery.created;
+          gistData = discovery.gist;
+        } else if (!res.ok) {
           return {
             ok: false,
             provider: 'github',
             latencyMs: Date.now() - t0,
             message: `לא ניתן לגשת ל-Gist המבוקש (${this.config.gistId}) — HTTP ${res.status}.`
           };
+        } else {
+          gistData = await res.json();
         }
-        gistData = await res.json();
+      }
+
+      if (!gistData && !this.config.gistId) {
+        const discovery = await this._discoverOrCreateGist({ createIfMissing: true });
+        createdNew = discovery.created;
+        gistData = discovery.gist;
       }
 
       const latencyMs = Math.max(1, Date.now() - t0);
@@ -222,6 +259,7 @@ class GithubRepo extends IDatabaseRepo {
 
   /**
    * Loads the JSON state stored in the secret GitHub Gist.
+   * Self-heals stale/deleted `gistId` (`HTTP 404`) and notifies `DatabaseManager` on `HTTP 401`/`403`.
    * @returns {Promise<{ state: object|null, source: string, updatedAt: string }>}
    */
   async loadFullState() {
@@ -231,69 +269,98 @@ class GithubRepo extends IDatabaseRepo {
       throw new Error('[GithubRepo] Missing GitHub token for loadFullState()');
     }
 
-    if (!this.config.gistId) {
-      await this._discoverOrCreateGist({ createIfMissing: false });
-    }
-    if (!this.config.gistId) {
-      return { state: null, source: 'github', updatedAt: new Date().toISOString() };
-    }
+    try {
+      if (!this.config.gistId) {
+        await this._discoverOrCreateGist({ createIfMissing: false });
+      }
+      if (!this.config.gistId) {
+        return { state: null, source: 'github', updatedAt: new Date().toISOString() };
+      }
 
-    const res = await IDatabaseRepo.fetchWithTimeout(
-      `${GITHUB_GISTS_API_BASE}/${encodeURIComponent(this.config.gistId)}`,
-      {
-        method: 'GET',
-        headers: this._buildHeaders(token)
-      },
-      15000
-    );
-
-    if (!res.ok) {
-      throw new Error(`GitHub Gist load failed (HTTP ${res.status})`);
-    }
-
-    const gist = await res.json();
-    const files = gist && gist.files ? gist.files : {};
-    const fileEntry = files[filename] || Object.values(files)[0];
-
-    if (!fileEntry) {
-      return { state: null, source: 'github', updatedAt: gist?.updated_at || new Date().toISOString() };
-    }
-
-    let rawJson = fileEntry.content || '';
-    if (fileEntry.truncated && fileEntry.raw_url) {
-      const rawRes = await IDatabaseRepo.fetchWithTimeout(
-        fileEntry.raw_url,
+      let res = await IDatabaseRepo.fetchWithTimeout(
+        `${GITHUB_GISTS_API_BASE}/${encodeURIComponent(this.config.gistId)}`,
         {
           method: 'GET',
-          headers: { 'Authorization': `Bearer ${token}` }
+          headers: this._buildHeaders(token)
         },
         15000
       );
-      if (rawRes.ok) {
-        rawJson = await rawRes.text();
+
+      if (res.status === 404) {
+        // Stale/deleted Gist: clear cached gistId and attempt clean rediscovery
+        this.config.gistId = '';
+        await this._discoverOrCreateGist({ createIfMissing: false });
+        if (!this.config.gistId) {
+          return { state: null, source: 'github', updatedAt: new Date().toISOString() };
+        }
+        res = await IDatabaseRepo.fetchWithTimeout(
+          `${GITHUB_GISTS_API_BASE}/${encodeURIComponent(this.config.gistId)}`,
+          {
+            method: 'GET',
+            headers: this._buildHeaders(token)
+          },
+          15000
+        );
       }
-    }
 
-    if (!rawJson.trim()) {
-      return { state: null, source: 'github', updatedAt: gist?.updated_at || new Date().toISOString() };
-    }
+      if (!res.ok) {
+        if (this._isAuthStatus(res.status)) {
+          this._notifyDbAuthError(res.status, 'GitHub Gist load failed');
+        }
+        const err = new Error(`GitHub Gist load failed (HTTP ${res.status})`);
+        err.status = res.status;
+        throw err;
+      }
 
-    const parsed = JSON.parse(rawJson);
-    // Ignore empty seed marker if no actual appState keys exist yet
-    if (parsed && parsed._initializedBy && Object.keys(parsed).length <= 2) {
-      return { state: null, source: 'github', updatedAt: parsed._updatedAt || gist?.updated_at || new Date().toISOString() };
-    }
+      const gist = await res.json();
+      const files = gist && gist.files ? gist.files : {};
+      const fileEntry = files[filename] || Object.values(files)[0];
 
-    return {
-      state: parsed,
-      source: 'github',
-      updatedAt: parsed?._updatedAt || gist?.updated_at || new Date().toISOString()
-    };
+      if (!fileEntry) {
+        return { state: null, source: 'github', updatedAt: gist?.updated_at || new Date().toISOString() };
+      }
+
+      let rawJson = fileEntry.content || '';
+      if (fileEntry.truncated && fileEntry.raw_url) {
+        const rawRes = await IDatabaseRepo.fetchWithTimeout(
+          fileEntry.raw_url,
+          {
+            method: 'GET',
+            headers: { 'Authorization': `Bearer ${token}` }
+          },
+          15000
+        );
+        if (rawRes.ok) {
+          rawJson = await rawRes.text();
+        }
+      }
+
+      if (!rawJson.trim()) {
+        return { state: null, source: 'github', updatedAt: gist?.updated_at || new Date().toISOString() };
+      }
+
+      const parsed = JSON.parse(rawJson);
+      // Ignore empty seed marker if no actual appState keys exist yet
+      if (parsed && parsed._initializedBy && Object.keys(parsed).length <= 2) {
+        return { state: null, source: 'github', updatedAt: parsed._updatedAt || gist?.updated_at || new Date().toISOString() };
+      }
+
+      return {
+        state: parsed,
+        source: 'github',
+        updatedAt: parsed?._updatedAt || gist?.updated_at || new Date().toISOString()
+      };
+    } catch (err) {
+      if (this._isAuthStatus(err?.status)) {
+        this._notifyDbAuthError(err.status, err.message || 'GitHub Gist load failed');
+      }
+      throw err;
+    }
   }
 
   /**
    * Saves the full JSON state into the secret GitHub Gist (`PATCH /gists/{gist_id}`),
-   * auto-discovering or auto-creating the secret Gist if `gistId` is empty.
+   * self-healing stale/deleted `gistId` (`HTTP 404`) and notifying `DatabaseManager` on `HTTP 401`/`403`.
    * @param {object} state
    * @returns {Promise<{ ok: boolean, provider: string, updatedAt: string, gistId: string }>}
    */
@@ -307,48 +374,82 @@ class GithubRepo extends IDatabaseRepo {
     const updatedAt = new Date().toISOString();
     const payloadToSave = { ...(state || {}), _updatedAt: updatedAt };
 
-    if (!this.config.gistId) {
-      const discovery = await this._discoverOrCreateGist({
-        createIfMissing: true,
-        initialState: payloadToSave
-      });
-      if (discovery.created) {
-        return {
-          ok: true,
-          provider: 'github',
-          updatedAt,
-          gistId: discovery.gistId
-        };
-      }
-    }
-
-    const res = await IDatabaseRepo.fetchWithTimeout(
-      `${GITHUB_GISTS_API_BASE}/${encodeURIComponent(this.config.gistId)}`,
-      {
-        method: 'PATCH',
-        headers: this._buildHeaders(token),
-        body: JSON.stringify({
-          description: GITHUB_GIST_DESCRIPTION,
-          files: {
-            [filename]: {
-              content: JSON.stringify(payloadToSave, null, 2)
+    const patchGist = async (gistId) => {
+      return IDatabaseRepo.fetchWithTimeout(
+        `${GITHUB_GISTS_API_BASE}/${encodeURIComponent(gistId)}`,
+        {
+          method: 'PATCH',
+          headers: this._buildHeaders(token),
+          body: JSON.stringify({
+            description: GITHUB_GIST_DESCRIPTION,
+            files: {
+              [filename]: {
+                content: JSON.stringify(payloadToSave, null, 2)
+              }
             }
-          }
-        })
-      },
-      20000
-    );
-
-    if (!res.ok) {
-      throw new Error(`GitHub Gist save failed (HTTP ${res.status})`);
-    }
-
-    return {
-      ok: true,
-      provider: 'github',
-      updatedAt,
-      gistId: this.config.gistId
+          })
+        },
+        20000
+      );
     };
+
+    try {
+      if (!this.config.gistId) {
+        const discovery = await this._discoverOrCreateGist({
+          createIfMissing: true,
+          initialState: payloadToSave
+        });
+        if (discovery.created) {
+          return {
+            ok: true,
+            provider: 'github',
+            updatedAt,
+            gistId: discovery.gistId
+          };
+        }
+      }
+
+      let res = await patchGist(this.config.gistId);
+
+      if (res.status === 404) {
+        // Stale/deleted Gist ID: clear and re-discover or create a fresh secret Gist
+        this.config.gistId = '';
+        const discovery = await this._discoverOrCreateGist({
+          createIfMissing: true,
+          initialState: payloadToSave
+        });
+        if (discovery.created) {
+          return {
+            ok: true,
+            provider: 'github',
+            updatedAt,
+            gistId: discovery.gistId
+          };
+        }
+        res = await patchGist(this.config.gistId);
+      }
+
+      if (!res.ok) {
+        if (this._isAuthStatus(res.status)) {
+          this._notifyDbAuthError(res.status, 'GitHub Gist save failed');
+        }
+        const err = new Error(`GitHub Gist save failed (HTTP ${res.status})`);
+        err.status = res.status;
+        throw err;
+      }
+
+      return {
+        ok: true,
+        provider: 'github',
+        updatedAt,
+        gistId: this.config.gistId
+      };
+    } catch (err) {
+      if (this._isAuthStatus(err?.status)) {
+        this._notifyDbAuthError(err.status, err.message || 'GitHub Gist save failed');
+      }
+      throw err;
+    }
   }
 }
 

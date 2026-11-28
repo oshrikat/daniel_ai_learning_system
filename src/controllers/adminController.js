@@ -824,6 +824,8 @@ const DB_PROVIDER_INSTRUCTIONS_HTML = {
   `
 };
 
+let _adminDbStatusUnsubscribe = null;
+
 /**
  * מוודא שאזור החלפת מסד הנתונים קיים ב-#adm-settings ומחבר את כל הכפתורים והשדות הדינמיים.
  */
@@ -878,6 +880,22 @@ function renderDatabaseSwitcherSettings() {
     : (appState.dbConfig || { activeProvider: 'local' });
   appState.dbConfig = normalizedCfg;
 
+  // Dynamically inject #cfg-db-auth-error-banner even when #adm-db-switcher-section exists statically in index.html
+  let authErrorBanner = document.getElementById('cfg-db-auth-error-banner');
+  if (!authErrorBanner) {
+    authErrorBanner = document.createElement('div');
+    authErrorBanner.id = 'cfg-db-auth-error-banner';
+    authErrorBanner.style.cssText =
+      'display: none; background: #fff7ed; color: #9a3412; border: 1.5px solid #fdba74; border-right: 5px solid #ea580c; border-radius: 10px; padding: 0.9rem 1.05rem; margin-bottom: 0.85rem; line-height: 1.55;';
+    const existingStatusBox = document.getElementById('cfg-db-status');
+    const targetParent = existingStatusBox?.parentElement || dbSection.querySelector?.('.setting-item') || dbSection;
+    if (existingStatusBox && existingStatusBox.parentElement === targetParent && typeof targetParent.insertBefore === 'function') {
+      targetParent.insertBefore(authErrorBanner, existingStatusBox);
+    } else if (targetParent && typeof targetParent.appendChild === 'function') {
+      targetParent.appendChild(authErrorBanner);
+    }
+  }
+
   const providerSelect = document.getElementById('cfg-db-provider');
   const instructionsBox = document.getElementById('cfg-db-instructions');
   const activeBadge = document.getElementById('cfg-db-active-badge');
@@ -906,14 +924,32 @@ function renderDatabaseSwitcherSettings() {
   if (customUrlInput) customUrlInput.value = normalizedCfg.customEndpointUrl || '';
   if (customKeyInput) customKeyInput.value = normalizedCfg.customApiKey || '';
 
+  const getEffectiveActiveProvider = () => {
+    if (typeof DatabaseManager !== 'undefined' && DatabaseManager.activeProviderType) {
+      return DatabaseManager.activeProviderType;
+    }
+    return appState.dbConfig?.activeProvider || 'local';
+  };
+
   const updateActiveBadgeUI = () => {
     if (!activeBadge) return;
-    const activeProv = appState.dbConfig?.activeProvider || 'local';
+    const activeProv = getEffectiveActiveProvider();
+    const syncState = typeof DatabaseManager !== 'undefined' ? DatabaseManager.syncStatus : null;
     const label = DB_PROVIDER_LABELS[activeProv] || DB_PROVIDER_LABELS.local;
+
+    if (syncState && syncState.state === 'auth_error' && activeProv !== 'local') {
+      activeBadge.textContent = `⚠️ סנכרון ענן מושהה (HTTP 401) • ${label}`;
+      activeBadge.style.backgroundColor = '#fef2f2';
+      activeBadge.style.color = '#991b1b';
+      activeBadge.style.border = '1px solid #fecaca';
+      return;
+    }
+
     const syncTime = appState.dbConfig?.lastSyncedAt
       ? ` • סונכרן: ${new Date(appState.dbConfig.lastSyncedAt).toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' })}`
       : '';
     activeBadge.textContent = `ספק פעיל: ${label}${syncTime}`;
+    activeBadge.style.border = 'none';
     activeBadge.style.backgroundColor = activeProv === 'local' ? '#f1f5f9' : '#ecfdf5';
     activeBadge.style.color = activeProv === 'local' ? '#334155' : '#065f46';
   };
@@ -945,6 +981,92 @@ function renderDatabaseSwitcherSettings() {
     if (githubFields) githubFields.style.display = selected === 'github' ? 'flex' : 'none';
     if (firebaseFields) firebaseFields.style.display = selected === 'firebase' ? 'flex' : 'none';
     if (customFields) customFields.style.display = selected === 'custom' ? 'flex' : 'none';
+  };
+
+  let handleResetToLocalOfflineFirst = null;
+
+  const updateAuthErrorBannerUI = () => {
+    if (!authErrorBanner) return;
+    const syncState = typeof DatabaseManager !== 'undefined' ? DatabaseManager.syncStatus : null;
+    const activeProv = getEffectiveActiveProvider();
+
+    if (syncState && syncState.state === 'auth_error' && activeProv !== 'local') {
+      const errDetail = syncState.lastError
+        ? `<div style="font-size: 0.85rem; color: #7c2d12; margin-top: 0.35rem;">פירוט טכני: <code>${escapeAdmHtml(syncState.lastError)}</code></div>`
+        : '';
+      authErrorBanner.innerHTML = `
+        <div style="font-weight: 800; font-size: 0.97rem; margin-bottom: 0.3rem;">
+          ⚠️ טוקן הענן פג תוקף או בוטל (HTTP 401) — סנכרון הענן הושהה ברוגע
+        </div>
+        <div style="font-size: 0.9rem;">
+          אין צורך לדאוג: כל ההתקדמות ממשיכה להישמר מידית בדפדפן ובשרת המקומי (Offline-First ב-0ms). באפשרותך לעדכן טוקן חדש למטה או לחזור בלחיצה אחת לשמירה מקומית בלבד:
+        </div>
+        ${errDetail}
+        <div style="margin-top: 0.7rem;">
+          <button type="button" id="btn-db-reset-local-offline" class="secondary-btn" style="background: #ffffff; border: 1.5px solid #ea580c; color: #9a3412; font-weight: 700;">💾 עבור לשמירה מקומית בלבד (Offline-First) ונקה חיבור ענן ישן</button>
+        </div>
+      `;
+      authErrorBanner.style.display = 'block';
+      const resetLocalBtn = document.getElementById('btn-db-reset-local-offline');
+      if (resetLocalBtn && typeof handleResetToLocalOfflineFirst === 'function') {
+        resetLocalBtn.onclick = handleResetToLocalOfflineFirst;
+      }
+    } else {
+      authErrorBanner.style.display = 'none';
+      authErrorBanner.innerHTML = '';
+    }
+  };
+
+  handleResetToLocalOfflineFirst = () => {
+    if (typeof DatabaseManager !== 'undefined' && typeof DatabaseManager.resetToLocalOfflineFirst === 'function') {
+      DatabaseManager.resetToLocalOfflineFirst();
+    } else {
+      try {
+        localStorage.setItem(
+          'DANIEL_AI_DB_CONFIG_V1',
+          JSON.stringify({
+            activeProviderType: 'local',
+            providerConfigs: {
+              local: {},
+              github: { token: '', gistId: '', filename: 'daniel_ai_cloud_state.json' },
+              firebase: { databaseUrl: appState.dbConfig?.firebaseUrl || '', authSecret: appState.dbConfig?.firebaseSecret || '' },
+              custom: { endpointUrl: appState.dbConfig?.customEndpointUrl || '', apiKey: appState.dbConfig?.customApiKey || '', saveMethod: 'POST' }
+            }
+          })
+        );
+      } catch (_e) {}
+    }
+
+    appState.dbConfig = {
+      ...(appState.dbConfig || {}),
+      activeProvider: 'local',
+      activeProviderType: 'local',
+      githubToken: '',
+      githubGistId: '',
+      lastSyncedAt: null
+    };
+
+    if (githubTokenInput) githubTokenInput.value = '';
+    if (githubGistIdInput) githubGistIdInput.value = '';
+    if (providerSelect) providerSelect.value = 'local';
+
+    if (typeof saveAppState === 'function') {
+      saveAppState({ skipCloudSync: true });
+    }
+
+    refreshProviderDynamicView();
+    updateAuthErrorBannerUI();
+    updateActiveBadgeUI();
+    showDbStatus(
+      'success',
+      '💾 <strong>המערכת עברה לשמירה מקומית בלבד (Offline-First)</strong> — חיבור הענן הישן נוקה והנתונים נשמרים מקומית בבטחה.'
+    );
+    if (typeof SoundService !== 'undefined' && typeof SoundService.playSuccessSound === 'function') {
+      SoundService.playSuccessSound();
+    }
+    if (typeof showToast === 'function') {
+      showToast('המערכת הועברה לשמירה מקומית בלבד וחיבור הענן הישן נוקה 💾');
+    }
   };
 
   const collectFormDbConfig = () => {
@@ -990,13 +1112,28 @@ function renderDatabaseSwitcherSettings() {
 
   if (providerSelect) {
     providerSelect.onchange = () => {
+      if (typeof DatabaseManager !== 'undefined') {
+        DatabaseManager._cloudAuthPaused = false;
+      }
       refreshProviderDynamicView();
       if (statusBox) statusBox.style.display = 'none';
     };
   }
 
+  updateAuthErrorBannerUI();
   updateActiveBadgeUI();
   refreshProviderDynamicView();
+
+  if (typeof _adminDbStatusUnsubscribe === 'function') {
+    _adminDbStatusUnsubscribe();
+    _adminDbStatusUnsubscribe = null;
+  }
+  if (typeof DatabaseManager !== 'undefined' && typeof DatabaseManager.onStatusChange === 'function') {
+    _adminDbStatusUnsubscribe = DatabaseManager.onStatusChange(() => {
+      updateAuthErrorBannerUI();
+      updateActiveBadgeUI();
+    });
+  }
 
   // 1. בדיקת חיבור למסד הנתונים
   if (btnDbTest) {
@@ -1021,13 +1158,17 @@ function renderDatabaseSwitcherSettings() {
             'success',
             `🟢 <strong>החיבור תקין!</strong> (${res.latencyMs}ms) — ${res.message}`
           );
-          SoundService.playSuccessSound();
+          if (typeof SoundService !== 'undefined' && typeof SoundService.playSuccessSound === 'function') {
+            SoundService.playSuccessSound();
+          }
         } else {
           showDbStatus('error', `🔴 <strong>בדיקת החיבור נכשלה:</strong> ${res.message}`);
         }
       } catch (err) {
         showDbStatus('error', `🔴 <strong>שגיאה בבדיקת החיבור:</strong> ${err.message}`);
       } finally {
+        updateAuthErrorBannerUI();
+        updateActiveBadgeUI();
         btnDbTest.disabled = false;
       }
     };
@@ -1059,20 +1200,25 @@ function renderDatabaseSwitcherSettings() {
             lastSyncedAt: res.updatedAt || new Date().toISOString()
           };
           saveAppState({ skipCloudSync: true });
-          updateActiveBadgeUI();
           showDbStatus(
             'success',
             `🟢 <strong>${res.message}</strong>${discoveredGistId && selectedProvider === 'github' ? ` (Gist ID נשמר אוטומטית: <code>${discoveredGistId}</code>)` : ''}`
           );
-          SoundService.playSuccessSound();
-          showToast('כל הנתונים נשמרו והועברו בהצלחה לספק הנבחר! ☁️');
+          if (typeof SoundService !== 'undefined' && typeof SoundService.playSuccessSound === 'function') {
+            SoundService.playSuccessSound();
+          }
+          if (typeof showToast === 'function') {
+            showToast('כל הנתונים נשמרו והועברו בהצלחה לספק הנבחר! ☁️');
+          }
         } else {
           showDbStatus('error', `🔴 <strong>העברת הנתונים לא הושלמה:</strong> ${res.message}`);
-          showToast(res.message, 'error');
+          if (typeof showToast === 'function') showToast(res.message, 'error');
         }
       } catch (err) {
         showDbStatus('error', `🔴 <strong>שגיאה בהעברת הנתונים:</strong> ${err.message}`);
       } finally {
+        updateAuthErrorBannerUI();
+        updateActiveBadgeUI();
         btnDbMigrate.disabled = false;
       }
     };
@@ -1086,6 +1232,9 @@ function renderDatabaseSwitcherSettings() {
       showDbStatus('loading', '<span class="loading-spinner"></span> <span>מושך את הנתונים העדכניים ביותר וממזג בבטחה...</span>');
 
       try {
+        if (typeof DatabaseManager !== 'undefined') {
+          DatabaseManager._cloudAuthPaused = false;
+        }
         appState.dbConfig = { ...appState.dbConfig, ...flatDbConfig, activeProvider: selectedProvider };
         if (typeof syncCloudDatabaseOnStartup === 'function') {
           const pullRes = await syncCloudDatabaseOnStartup({
@@ -1095,11 +1244,14 @@ function renderDatabaseSwitcherSettings() {
           if (appState.dbConfig?.githubGistId && githubGistIdInput) {
             githubGistIdInput.value = appState.dbConfig.githubGistId;
           }
-          updateActiveBadgeUI();
           if (pullRes.synced) {
             showDbStatus('success', `🟢 <strong>${pullRes.message}</strong>`);
-            SoundService.playSuccessSound();
-            showToast('הנתונים נמשכו מהענן ומוזגו בהצלחה! 📥');
+            if (typeof SoundService !== 'undefined' && typeof SoundService.playSuccessSound === 'function') {
+              SoundService.playSuccessSound();
+            }
+            if (typeof showToast === 'function') {
+              showToast('הנתונים נמשכו מהענן ומוזגו בהצלחה! 📥');
+            }
           } else {
             showDbStatus('error', `ℹ️ ${pullRes.message}`);
           }
@@ -1107,6 +1259,8 @@ function renderDatabaseSwitcherSettings() {
       } catch (err) {
         showDbStatus('error', `🔴 <strong>שגיאה במשיכת הנתונים:</strong> ${err.message}`);
       } finally {
+        updateAuthErrorBannerUI();
+        updateActiveBadgeUI();
         btnDbPull.disabled = false;
       }
     };

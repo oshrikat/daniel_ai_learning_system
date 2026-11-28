@@ -27,15 +27,100 @@ const DatabaseManager = {
     custom: { endpointUrl: '', apiKey: '', saveMethod: 'POST' }
   },
   syncStatus: {
-    state: 'idle', // 'idle' | 'syncing' | 'synced' | 'offline_error'
+    state: 'idle', // 'idle' | 'syncing' | 'synced' | 'offline_error' | 'auth_error'
     lastSyncedAt: null,
     lastError: null
   },
+  _cloudAuthPaused: false,
   _syncTimer: null,
   _pendingStateSnapshot: null,
   _lastToastAt: 0,
   _statusListeners: [],
   _initialized: false,
+
+  /**
+   * Returns true if an error reflects an HTTP 401/403 authentication or authorization failure.
+   * @param {unknown} err
+   * @returns {boolean}
+   */
+  _isCloudAuthError(err) {
+    if (!err) return false;
+    if (err.status === 401 || err.status === 403) return true;
+    const msg = typeof err === 'string' ? err : (err.message || String(err));
+    return /HTTP\s*(401|403)\b/i.test(msg);
+  },
+
+  /**
+   * Pauses cloud sync cleanly when an active cloud provider fails with HTTP 401/403,
+   * preserving 0ms LocalRepo persistence with zero repeated learner warning toasts.
+   * @param {string} providerType
+   * @param {unknown} errOrMessage
+   * @returns {boolean}
+   */
+  handleProviderAuthError(providerType, errOrMessage) {
+    const prov = String(providerType || this.activeProviderType || '').trim();
+    if (!prov || prov === 'local' || prov !== this.activeProviderType) {
+      return false;
+    }
+    const msg = typeof errOrMessage === 'string'
+      ? errOrMessage
+      : (errOrMessage?.message || String(errOrMessage || 'HTTP 401'));
+    const alreadyPaused = this._cloudAuthPaused === true && this.syncStatus?.state === 'auth_error';
+    this._cloudAuthPaused = true;
+    if (this._syncTimer) {
+      clearTimeout(this._syncTimer);
+      this._syncTimer = null;
+    }
+    this._pendingStateSnapshot = null;
+    if (!alreadyPaused) {
+      console.warn(
+        `[DatabaseManager] Cloud sync paused for '${prov}' after auth failure (${msg}). Continuing calmly in LocalRepo offline-first mode.`
+      );
+    }
+    this._emitStatus({ state: 'auth_error', lastError: msg });
+    return true;
+  },
+
+  /**
+   * Switches active provider back to `'local'`, clears stale GitHub token & gistId credentials,
+   * clears `_cloudAuthPaused`, and persists clean offline-first configuration (`DANIEL_AI_DB_CONFIG_V1`).
+   * @returns {object}
+   */
+  resetToLocalOfflineFirst() {
+    if (this._syncTimer) {
+      clearTimeout(this._syncTimer);
+      this._syncTimer = null;
+    }
+    this._pendingStateSnapshot = null;
+    this._cloudAuthPaused = false;
+    this.activeProviderType = 'local';
+    if (!this.providerConfigs || typeof this.providerConfigs !== 'object') {
+      this.providerConfigs = {};
+    }
+    this.providerConfigs.github = {
+      ...(this.providerConfigs.github || {}),
+      token: '',
+      gistId: ''
+    };
+    if (this.providers?.github && this.providers.github.config) {
+      this.providers.github.config.token = '';
+      this.providers.github.config.gistId = '';
+    }
+    this._persistDbConfig();
+    if (typeof appState !== 'undefined' && appState && typeof appState === 'object') {
+      appState.dbConfig = {
+        ...(appState.dbConfig || {}),
+        activeProvider: 'local',
+        activeProviderType: 'local',
+        githubToken: '',
+        githubGistId: '',
+        lastSyncedAt: null,
+        providerConfigs: this.providerConfigs
+      };
+    }
+    this._emitStatus({ state: 'idle', lastSyncedAt: null, lastError: null });
+    return this.getStatus();
+  },
 
   /**
    * Ensures all 4 repository instances exist and validate against `IDatabaseRepo`.
@@ -148,8 +233,12 @@ const DatabaseManager = {
     this._ensureRegistry();
     this._loadSavedDbConfig();
 
+    const prevProvider = this.activeProviderType;
     if (options.activeProviderType && this.providers[options.activeProviderType]) {
       this.activeProviderType = options.activeProviderType;
+      if (options.activeProviderType !== prevProvider) {
+        this._cloudAuthPaused = false;
+      }
     }
     if (options.providerConfigs && typeof options.providerConfigs === 'object') {
       Object.keys(options.providerConfigs).forEach(pKey => {
@@ -202,6 +291,7 @@ const DatabaseManager = {
    */
   async testConnection(providerType = this.activeProviderType, config = null) {
     this._ensureRegistry();
+    this._cloudAuthPaused = false;
     const repo = this.providers[providerType];
     if (!repo) {
       return {
@@ -225,6 +315,9 @@ const DatabaseManager = {
         ...(res.metadata && res.metadata.gistId ? { gistId: res.metadata.gistId } : {})
       };
       this._persistDbConfig();
+      if (this.syncStatus?.state === 'auth_error') {
+        this._emitStatus({ state: 'idle', lastError: null });
+      }
     }
 
     return res;
@@ -243,7 +336,7 @@ const DatabaseManager = {
     }
 
     const localResult = await this.localCacheRepo.loadFullState();
-    if (this.activeProviderType === 'local') {
+    if (this.activeProviderType === 'local' || this._cloudAuthPaused === true) {
       return localResult;
     }
 
@@ -266,11 +359,19 @@ const DatabaseManager = {
       this._emitStatus({ state: 'synced', lastSyncedAt: new Date().toISOString(), lastError: null });
       return localResult;
     } catch (err) {
+      if (this._isCloudAuthError(err)) {
+        this.handleProviderAuthError(this.activeProviderType, err);
+        return localResult;
+      }
       console.warn(`[DatabaseManager] Cloud load failed (${this.activeProviderType}), falling back to local cache:`, err);
       this._emitStatus({ state: 'offline_error', lastError: err.message || String(err) });
       this._notifyOfflineWarning(err);
       return localResult;
     }
+  },
+
+  saveState(state, options = {}) {
+    return this.saveFullState(state, options);
   },
 
   /**
@@ -298,7 +399,17 @@ const DatabaseManager = {
       return localSaveRes;
     }
 
-    // 3. Cloud provider active: either flush immediately or debounce by 1.2s
+    // 3. If cloud sync is paused due to 401/403 auth failure, keep saving locally at 0ms without cloud calls
+    if (this._cloudAuthPaused === true) {
+      return {
+        ok: true,
+        paused: true,
+        provider: 'local:auth_paused',
+        updatedAt: localSaveRes.updatedAt
+      };
+    }
+
+    // 4. Cloud provider active: either flush immediately or debounce by 1.2s
     if (options.immediateCloud) {
       return this.flushCloudSync(state);
     }
@@ -316,6 +427,9 @@ const DatabaseManager = {
    * @param {object} state
    */
   scheduleCloudSync(state) {
+    if (this._cloudAuthPaused === true) {
+      return;
+    }
     this._pendingStateSnapshot = state;
     if (this._syncTimer) {
       clearTimeout(this._syncTimer);
@@ -324,7 +438,7 @@ const DatabaseManager = {
       this._syncTimer = null;
       const snapshot = this._pendingStateSnapshot;
       this._pendingStateSnapshot = null;
-      if (snapshot) {
+      if (snapshot && !this._cloudAuthPaused) {
         this.flushCloudSync(snapshot).catch(() => {});
       }
     }, CLOUD_SYNC_DEBOUNCE_MS);
@@ -395,6 +509,14 @@ const DatabaseManager = {
       return this.localCacheRepo.saveFullState(state);
     }
 
+    if (this._cloudAuthPaused === true) {
+      const localRes = await this.localCacheRepo.saveFullState(state);
+      return {
+        ...localRes,
+        paused: true
+      };
+    }
+
     try {
       this._emitStatus({ state: 'syncing', lastError: null });
       await activeRepo.init(this.providerConfigs[this.activeProviderType] || {});
@@ -411,6 +533,16 @@ const DatabaseManager = {
       this._emitStatus({ state: 'synced', lastSyncedAt: syncedAt, lastError: null });
       return cloudRes;
     } catch (err) {
+      if (this._isCloudAuthError(err)) {
+        this.handleProviderAuthError(this.activeProviderType, err);
+        return {
+          ok: false,
+          authError: true,
+          paused: true,
+          provider: this.activeProviderType,
+          updatedAt: new Date().toISOString()
+        };
+      }
       console.warn(`[DatabaseManager] Cloud sync error (${this.activeProviderType}):`, err);
       this._emitStatus({ state: 'offline_error', lastError: err.message || String(err) });
       this._notifyOfflineWarning(err);
@@ -561,6 +693,7 @@ const DatabaseManager = {
    */
   async migrateToProvider(newProviderType, newConfig = {}) {
     this._ensureRegistry();
+    this._cloudAuthPaused = false;
     const targetRepo = this.providers[newProviderType];
     if (!targetRepo) {
       return {
