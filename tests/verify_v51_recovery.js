@@ -85,6 +85,7 @@ function createAppSandbox() {
       style: { display: '' },
       dataset: {},
       children,
+      parentElement: null,
       classList: makeClassList(),
       setAttribute(k, v) {
         attrs.set(String(k), String(v));
@@ -98,10 +99,27 @@ function createAppSandbox() {
       },
       appendChild(child) {
         if (child) {
+          child.parentElement = el;
           children.push(child);
           if (child.id) elementsById.set(child.id, child);
         }
         return child;
+      },
+      insertBefore(newChild, refChild) {
+        if (!newChild) return newChild;
+        newChild.parentElement = el;
+        if (!refChild) {
+          children.push(newChild);
+        } else {
+          const idx = children.indexOf(refChild);
+          if (idx >= 0) children.splice(idx, 0, newChild);
+          else children.push(newChild);
+        }
+        if (newChild.id) elementsById.set(newChild.id, newChild);
+        return newChild;
+      },
+      get firstChild() {
+        return children[0] || null;
       },
       remove() {
         if (el.id) elementsById.delete(el.id);
@@ -193,8 +211,13 @@ function createAppSandbox() {
   const locationObj = {
     hostname: 'localhost',
     protocol: 'http:',
-    href: 'http://localhost:8080/'
+    href: 'http://localhost:8080/',
+    pathname: '/'
   };
+
+  const navigatorObj = { onLine: true };
+  const windowListeners = new Map();
+  const toastLog = [];
 
   const sandbox = {
     console: {
@@ -232,8 +255,19 @@ function createAppSandbox() {
     localStorage: localStorageMock,
     document: documentMock,
     location: locationObj,
+    navigator: navigatorObj,
+    addEventListener(type, fn) {
+      if (!windowListeners.has(type)) windowListeners.set(type, []);
+      windowListeners.get(type).push(fn);
+    },
+    removeEventListener(type, fn) {
+      if (!windowListeners.has(type)) return;
+      windowListeners.set(type, windowListeners.get(type).filter((h) => h !== fn));
+    },
     fetch: fetchBridge,
-    showToast: () => {},
+    showToast: (msg, type) => {
+      toastLog.push({ msg: String(msg || ''), type: type || 'info' });
+    },
     SoundService: { playSuccess: () => {}, playSuccessSound: () => {}, playError: () => {}, speakText: () => {} },
     CURRICULUM_GENERAL: [],
     CURRICULUM_ACCOUNTING: []
@@ -252,6 +286,7 @@ function createAppSandbox() {
     'src/db/DatabaseManager.js',
     'src/state/store.js',
     'src/core/keyVault.js',
+    'src/core/opsClient.js',
     'src/services/ai/geminiService.js',
     'src/services/ai/groqService.js',
     'src/services/ai/openRouterService.js',
@@ -280,7 +315,10 @@ function createAppSandbox() {
       DatabaseManager,
       LocalRepo,
       KeyVault,
+      OpsClient,
       isValidGeminiModelId,
+      getConfiguredCloudGatewayUrl,
+      callCloudGatewayAI,
       callGeminiAPI,
       callGrokAPI,
       callOpenRouterAPI,
@@ -307,6 +345,16 @@ function createAppSandbox() {
     localStorageMock,
     documentMock,
     locationObj,
+    navigatorObj,
+    toastLog,
+    clearToastLog() {
+      toastLog.length = 0;
+    },
+    dispatchWindowEvent(type) {
+      for (const fn of windowListeners.get(type) || []) {
+        fn({ type });
+      }
+    },
     fetchLog,
     setFetchHandler(fn) {
       customFetchHandler = fn;
@@ -521,8 +569,12 @@ async function runVerificationSuite() {
           async json() {
             return {
               data: [
+                { id: 'openai/gpt-oss-120b', input_modalities: ['text'], output_modalities: ['text'] },
+                { id: 'openai/gpt-oss-20b', input_modalities: ['text'], output_modalities: ['text'] },
+                { id: 'qwen/qwen3.8-27b', input_modalities: ['text', 'image'], output_modalities: ['text'] },
                 { id: 'llama-3.3-70b-versatile', input_modalities: ['text'], output_modalities: ['text'] },
                 { id: 'meta-llama/llama-4-scout-17b-16e-instruct', input_modalities: ['text', 'image'], output_modalities: ['text'] },
+                { id: 'qwen/qwen3-32b', input_modalities: ['text'], output_modalities: ['text'] },
                 { id: 'canopylabs/orpheus-arabic-saudi', input_modalities: ['text'], output_modalities: ['speech'] }
               ]
             };
@@ -538,9 +590,12 @@ async function runVerificationSuite() {
     });
     const groqTestRes = await X.AIService.testGroq('gsk_probe1');
     assert.strictEqual(groqTestRes.success, true);
-    assert.ok(X.appState.apiConfig.verifiedGroqModels.includes('llama-3.3-70b-versatile'));
+    assert.ok(X.appState.apiConfig.verifiedGroqModels.includes('openai/gpt-oss-120b'));
+    assert.ok(!X.appState.apiConfig.verifiedGroqModels.includes('llama-3.3-70b-versatile'), 'Retired llama-3.3-70b-versatile must be excluded');
+    assert.ok(!X.appState.apiConfig.verifiedGroqModels.includes('qwen/qwen3-32b'), 'Retired qwen/qwen3-32b must be excluded');
     assert.ok(!X.appState.apiConfig.verifiedGroqModels.includes('canopylabs/orpheus-arabic-saudi'));
-    assert.ok(X.appState.apiConfig.verifiedGroqVisionModels.includes('meta-llama/llama-4-scout-17b-16e-instruct'));
+    assert.ok(X.appState.apiConfig.verifiedGroqVisionModels.includes('qwen/qwen3.8-27b'));
+    assert.ok(!X.appState.apiConfig.verifiedGroqVisionModels.includes('meta-llama/llama-4-scout-17b-16e-instruct'), 'Retired llama-4-scout must be excluded');
 
     // Hebrew JSON repair (מע"מ, עו"ש, בע"מ, ש"ח, דו"ח, literal newlines, trailing commas)
     const brokenHebrewJson = `\`\`\`json
@@ -1067,14 +1122,19 @@ async function runVerificationSuite() {
     assert.deepStrictEqual(auth401Hits, { gemini: 1, groq: 1, openrouter: 1 }, 'Must break immediately after 1 HTTP 401 per provider');
     assert.strictEqual(env.sandbox.window.__lastAiChainFailure?.allAuthFailed, true);
 
-    // (c) openai/gpt-oss-20b is excluded from Groq Vision calls
+    // (c) openai/gpt-oss-20b and shut-down Groq models are excluded from Groq Vision calls in favor of qwen/qwen3.8-27b
     X.appState.apiConfig = {
       geminiKey: '',
       groqKey: 'gsk_vis1',
       openrouterKey: '',
       verifiedGroqModel: 'openai/gpt-oss-20b',
       verifiedGroqVisionModel: 'openai/gpt-oss-20b',
-      verifiedGroqVisionModels: ['openai/gpt-oss-20b', 'llama-3.3-70b-versatile', 'meta-llama/llama-4-scout-17b-16e-instruct']
+      verifiedGroqVisionModels: [
+        'openai/gpt-oss-20b',
+        'llama-3.3-70b-versatile',
+        'meta-llama/llama-4-scout-17b-16e-instruct',
+        'qwen/qwen3.8-27b'
+      ]
     };
     const visionModelsUsed = [];
     env.setFetchHandler(async (_url, opts) => {
@@ -1083,7 +1143,8 @@ async function runVerificationSuite() {
     });
     await X.callMultiTierAI('סרוק תמונה', { inlineImages: [{ mimeType: 'image/jpeg', data: 'QUJD' }], preferVision: true });
     assert.strictEqual(visionModelsUsed.includes('openai/gpt-oss-20b'), false, 'openai/gpt-oss-20b must NEVER run in Groq Vision mode');
-    assert.deepStrictEqual(visionModelsUsed, ['meta-llama/llama-4-scout-17b-16e-instruct']);
+    assert.strictEqual(visionModelsUsed.includes('meta-llama/llama-4-scout-17b-16e-instruct'), false, 'Retired llama-4-scout must NEVER run');
+    assert.deepStrictEqual(visionModelsUsed, ['qwen/qwen3.8-27b']);
 
     // (d) OpenRouter HTTP 402 triggers automatic maxTokens: 1200 retry on same model
     env.localStorageMock.clear();
@@ -1204,22 +1265,230 @@ async function runVerificationSuite() {
       ...indexHtmlSrc.matchAll(/<link[^>]+rel="stylesheet"[^>]+href="((?:styles)\/[^"]+)"/g),
       ...indexHtmlSrc.matchAll(/<script[^>]+src="((?:data|src)\/[^"]+)"/g)
     ].map((m) => m[1]);
-    assert.ok(localAssetRefs.length >= 25, 'All local stylesheets and scripts in index.html must be checked');
+    assert.ok(localAssetRefs.length >= 26, 'All local stylesheets and scripts in index.html must be checked');
     for (const ref of localAssetRefs) {
-      assert.ok(ref.endsWith('?v=5.2'), `Local asset in index.html must use ?v=5.2 cache-busting, found: ${ref}`);
+      assert.ok(ref.endsWith('?v=6.0'), `Local asset in index.html must use ?v=6.0 cache-busting, found: ${ref}`);
     }
 
     results.push('[Gate 9 - v5.2 Resilience (401 Early-Exit, Vision Guard, 402 Retry, DB Pause, KeyVault & UI/Cache)] PASSED');
   }
 
+  // =========================================================================
+  // [Gate 10 - v6.0 Active Groq Models, JSON-Validation Fallback, Cloud Gateway, OpsClient & Release]
+  // =========================================================================
+  {
+    // 10A: Active Groq models (openai/gpt-oss-120b -> openai/gpt-oss-20b text, qwen/qwen3.8-27b vision) & shut-down models excluded
+    env.localStorageMock.clear();
+    env.localStorageMock.setItem('verified_groq_model', 'llama-3.3-70b-versatile');
+    delete env.sandbox.__OPS_CONTROL__;
+    X.appState.apiConfig = {
+      geminiKey: '',
+      groqKey: 'gsk_v6_text',
+      openrouterKey: '',
+      verifiedGroqModel: 'qwen/qwen3-32b',
+      verifiedGroqModels: ['meta-llama/llama-4-scout-17b-16e-instruct', 'qwen/qwen3-32b', 'llama-3.1-8b-instant']
+    };
+    const groqTextSequence = [];
+    env.setFetchHandler(async (_url, opts) => {
+      const body = JSON.parse(opts.body);
+      groqTextSequence.push(body.model);
+      if (body.model === 'openai/gpt-oss-120b') {
+        return { ok: false, status: 429, async text() { return 'Rate limit'; } };
+      }
+      return { ok: true, status: 200, async json() { return { choices: [{ message: { content: 'מענה פעיל תקין' } }] }; } };
+    });
+    const textOut = await X.callGroqPreferredAI('שאלה כללית', {});
+    assert.strictEqual(textOut, 'מענה פעיל תקין');
+    assert.deepStrictEqual(groqTextSequence, ['openai/gpt-oss-120b', 'openai/gpt-oss-20b']);
+    assert.strictEqual(env.localStorageMock.getItem('verified_groq_model'), null, 'Retired verified_groq_model must be purged');
+
+    // 10B: JSON-validation-aware fallback rejects non-JSON HTTP 200 replies under jsonMode: true
+    X.appState.apiConfig = { geminiKey: '', groqKey: 'gsk_v6_json', openrouterKey: '' };
+    const jsonFallbackModels = [];
+    env.setFetchHandler(async (_url, opts) => {
+      const body = JSON.parse(opts.body);
+      jsonFallbackModels.push(body.model);
+      if (body.model === 'openai/gpt-oss-120b') {
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return { choices: [{ message: { content: 'זוהי תשובה טקסטואלית בלבד שאינה JSON' } }] };
+          }
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return { choices: [{ message: { content: '{"ok":true,"mode":"fallback"}' } }] };
+        }
+      };
+    });
+    const jsonCheckedReply = await X.callGroqPreferredAI('החזר אובייקט JSON', { jsonMode: true });
+    assert.strictEqual(jsonCheckedReply, '{"ok":true,"mode":"fallback"}');
+    assert.deepStrictEqual(jsonFallbackModels, ['openai/gpt-oss-120b', 'openai/gpt-oss-20b']);
+    assert.strictEqual(X.appState.apiConfig.verifiedGroqModel, 'openai/gpt-oss-20b');
+
+    // 10C: cloud/cloudflare_worker.js enforces Origin allowlist & exposes /health, /api/ai, /api/notify
+    const workerSrc = readRepoFile('cloud/cloudflare_worker.js');
+    const workerUri = 'data:text/javascript;base64,' + Buffer.from(workerSrc, 'utf8').toString('base64');
+    const { default: cfWorker } = await import(workerUri);
+    assert.strictEqual(typeof cfWorker.fetch, 'function');
+
+    const prevGlobalFetch = globalThis.fetch;
+    const workerUpstreamCalls = [];
+    globalThis.fetch = async (url, init = {}) => {
+      workerUpstreamCalls.push({ url: String(url), init, headers: init.headers || {}, body: init.body ? JSON.parse(init.body) : null });
+      if (String(url).includes('script.google.com')) {
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      return new Response(
+        JSON.stringify({ candidates: [{ content: { parts: [{ text: '<think>secret</think>תשובת שער' }] } }] }),
+        { status: 200 }
+      );
+    };
+
+    try {
+      const workerEnv = {
+        GEMINI_API_KEY: 'MOCK_GW_GEM',
+        GROQ_API_KEY: 'gsk_gw_mock',
+        OPENROUTER_API_KEY: '',
+        EMAIL_WEBHOOK_URL: 'https://script.google.com/macros/s/mock/exec',
+        WEBHOOK_SECRET: 'mock-webhook-secret'
+      };
+
+      const preflightOk = await cfWorker.fetch(
+        new Request('https://gw.example.com/api/ai', { method: 'OPTIONS', headers: { Origin: 'https://oshrikat.github.io' } }),
+        workerEnv
+      );
+      assert.strictEqual(preflightOk.status, 204);
+      assert.strictEqual(preflightOk.headers.get('Access-Control-Allow-Origin'), 'https://oshrikat.github.io');
+
+      const blockedOriginRes = await cfWorker.fetch(
+        new Request('https://gw.example.com/api/ai', {
+          method: 'POST',
+          headers: { Origin: 'https://unauthorized.example.com', 'Content-Type': 'application/json' },
+          body: JSON.stringify({ provider: 'gemini', prompt: 'hi' })
+        }),
+        workerEnv
+      );
+      assert.strictEqual(blockedOriginRes.status, 403);
+
+      const healthRes = await cfWorker.fetch(
+        new Request('https://gw.example.com/health', { method: 'GET', headers: { Origin: 'https://oshrikat.github.io' } }),
+        workerEnv
+      );
+      assert.strictEqual(healthRes.status, 200);
+      assert.deepStrictEqual(await healthRes.json(), {
+        ok: true,
+        service: 'adaptive-learning-gateway',
+        version: '6.0',
+        providers: { gemini: true, groq: true, openrouter: false, mail: true }
+      });
+
+      const aiRes = await cfWorker.fetch(
+        new Request('https://gw.example.com/api/ai', {
+          method: 'POST',
+          headers: { Origin: 'https://oshrikat.github.io', 'Content-Type': 'application/json' },
+          body: JSON.stringify({ provider: 'gemini', model: 'gemini-2.5-flash-lite', prompt: 'בדיקה' })
+        }),
+        workerEnv
+      );
+      assert.strictEqual(aiRes.status, 200);
+      assert.deepStrictEqual(await aiRes.json(), { ok: true, text: 'תשובת שער' });
+      assert.strictEqual(workerUpstreamCalls[0].headers['x-goog-api-key'], 'MOCK_GW_GEM');
+
+      const notifyRes = await cfWorker.fetch(
+        new Request('https://gw.example.com/api/notify', {
+          method: 'POST',
+          headers: { Origin: 'https://oshrikat.github.io', 'Content-Type': 'application/json' },
+          body: JSON.stringify({ type: 'error', title: 'כשל עם gsk_LeakAttempt999999', details: 'AIzaTest1234567890' })
+        }),
+        workerEnv
+      );
+      assert.strictEqual(notifyRes.status, 200);
+      assert.deepStrictEqual(await notifyRes.json(), { ok: true });
+      assert.strictEqual(workerUpstreamCalls[1].init.redirect, 'follow');
+      assert.strictEqual(workerUpstreamCalls[1].body.secret, 'mock-webhook-secret');
+      assert.ok(!JSON.stringify({ ...workerUpstreamCalls[1].body, secret: '' }).match(/gsk_LeakAttempt|AIzaTest/));
+    } finally {
+      globalThis.fetch = prevGlobalFetch;
+    }
+
+    // 10D: OpsClient offline banner, silent deduplicated reporting & ops_control.json one-time announcements
+    env.localStorageMock.clear();
+    env.clearToastLog();
+    X.OpsClient._recentErrorTimestamps.clear();
+
+    env.navigatorObj.onLine = false;
+    X.OpsClient.initOfflineMonitor();
+    env.dispatchWindowEvent('offline');
+    const offlineBanner = env.documentMock.getElementById('ops-offline-banner');
+    assert.ok(offlineBanner && offlineBanner.style.display === 'block', 'Offline banner must display when offline');
+    assert.strictEqual(offlineBanner.textContent, '📡 אין חיבור לאינטרנט — המערכת ממשיכה לעבוד במצב מקומי עם תשובות מערכת');
+
+    env.navigatorObj.onLine = true;
+    env.dispatchWindowEvent('online');
+    assert.strictEqual(offlineBanner.style.display, 'none', 'Offline banner must hide when back online');
+
+    env.setFetchHandler(async (url) => {
+      if (url.startsWith('./ops_control.json?t=')) {
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return {
+              version: '6.0',
+              cloudGatewayUrl: 'https://v6-gw.example.workers.dev',
+              remoteModels: { groqText: ['openai/gpt-oss-120b', 'openai/gpt-oss-20b'], groqVision: ['qwen/qwen3.8-27b'] },
+              announcements: [{ id: 'v6_release_note', title: 'עדכון גרסה', message: 'ברוכים הבאים לגרסה 6.0!' }]
+            };
+          }
+        };
+      }
+      return { ok: true, status: 200, async json() { return { ok: true }; } };
+    });
+
+    await X.OpsClient.loadOpsControl();
+    const modal = env.documentMock.getElementById('ops-announcement-modal');
+    assert.ok(modal, 'Unseen announcement modal must appear on launch');
+    const dismissBtn = env.documentMock.getElementById('ops-announcement-dismiss-btn');
+    dismissBtn.onclick();
+    assert.deepStrictEqual(JSON.parse(env.localStorageMock.getItem('SEEN_OPS_NOTICES_V1')), ['v6_release_note']);
+
+    await X.OpsClient.loadOpsControl();
+    assert.strictEqual(env.documentMock.getElementById('ops-announcement-modal'), null, 'Seen announcement must not repeat');
+
+    env.clearFetchLog();
+    const errFirst = await X.OpsClient.reportError('שגיאת רשת זמנית', { code: 503 });
+    const errDup = await X.OpsClient.reportError('שגיאת רשת זמנית', { code: 503 });
+    assert.strictEqual(errFirst, true);
+    assert.strictEqual(errDup, false, 'Identical error within 15-min cooldown must be deduplicated');
+    assert.strictEqual(env.toastLog.length, 0, 'OpsClient telemetry must be 100% silent with zero toasts');
+
+    // 10E: ops_control.json valid JSON & index.html ?v=6.0 + opsClient ordering
+    const opsControlParsed = JSON.parse(readRepoFile('ops_control.json'));
+    assert.strictEqual(opsControlParsed.version, '6.0');
+    assert.deepStrictEqual(opsControlParsed.remoteModels.groqText, ['openai/gpt-oss-120b', 'openai/gpt-oss-20b']);
+    assert.deepStrictEqual(opsControlParsed.remoteModels.groqVision, ['qwen/qwen3.8-27b']);
+
+    const indexHtmlSrcV6 = readRepoFile('index.html');
+    const opsScriptPos = indexHtmlSrcV6.indexOf('src="src/core/opsClient.js?v=6.0"');
+    const orchScriptPos = indexHtmlSrcV6.indexOf('src="src/services/ai/aiOrchestrator.js?v=6.0"');
+    assert.ok(opsScriptPos > 0 && orchScriptPos > opsScriptPos, 'index.html must load src/core/opsClient.js?v=6.0 before aiOrchestrator.js');
+
+    results.push('[Gate 10 - v6.0 Active Groq Models, JSON Fallback, Cloud Gateway, OpsClient & Release] PASSED');
+  }
+
   console.log('================================================================');
-  console.log('v5.2 FULL SELF-HEALING AUDIT & E2E VERIFICATION SUITE');
+  console.log('v6.0 FULL SELF-HEALING AUDIT & E2E VERIFICATION SUITE');
   console.log('================================================================');
   for (const line of results) {
     console.log('✅ ' + line);
   }
   console.log('----------------------------------------------------------------');
-  console.log(`TOTAL: ${results.length}/9 AUDIT GATES PASSED (100%)`);
+  console.log(`TOTAL: ${results.length}/10 AUDIT GATES PASSED (100%)`);
   console.log('================================================================');
 }
 
