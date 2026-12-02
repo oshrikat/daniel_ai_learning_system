@@ -6711,6 +6711,17 @@ async function completeStudyHelpUnitAndGenerateExam(unit) {
       (appState.studyHelpUnits || []).filter(u => Boolean(u && (u.completed || u.isCompleted))).length
     );
     awardStudyHelpStars(5, 'סיום יחידת שיעור מלאה 🏆');
+    const opsClient = (typeof window !== 'undefined' && window.OpsClient) || (typeof globalThis !== 'undefined' && globalThis.OpsClient) || null;
+    if (opsClient && typeof opsClient.reportAchievement === 'function') {
+      opsClient.reportAchievement(`הושלמה יחידת שיעור: ${unit.title || 'שיעור'}`, {
+        milestone: 'study_help_unit_completed',
+        unitId: unit.id || '',
+        unitTitle: unit.title || '',
+        totalStars: Number(stats.totalStars) || 0,
+        lessonsCompleted: Number(stats.lessonsCompleted) || 0,
+        streakDays: Number(stats.streakDays) || 0
+      });
+    }
   }
   if (!appState.trackProgress || typeof appState.trackProgress !== 'object') {
     appState.trackProgress = { general: [], accounting: [], study_help: [] };

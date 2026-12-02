@@ -84,10 +84,21 @@ function sanitizeAndFilterGroqModels(cfg) {
   }
 }
 
+function getRemoteModelOverrides(key) {
+  const remote =
+    (typeof window !== 'undefined' && window.__OPS_CONTROL__?.remoteModels) ||
+    (typeof globalThis !== 'undefined' && globalThis.__OPS_CONTROL__?.remoteModels) ||
+    null;
+  const list = remote && Array.isArray(remote[key]) ? remote[key] : [];
+  return list.map(m => String(m || '').trim()).filter(Boolean);
+}
+
 function buildValidGroqTextModels(cfg = {}) {
   sanitizeAndFilterGroqModels(cfg);
   const discovered = Array.isArray(cfg.verifiedGroqModels) ? cfg.verifiedGroqModels : [];
+  const remoteGroqText = getRemoteModelOverrides('groqText');
   return [...new Set([
+    ...remoteGroqText,
     ...ACTIVE_GROQ_TEXT_MODELS,
     cfg.verifiedGroqModel,
     ...discovered
@@ -97,7 +108,9 @@ function buildValidGroqTextModels(cfg = {}) {
 function buildValidGroqVisionModels(cfg = {}) {
   sanitizeAndFilterGroqModels(cfg);
   const discoveredVision = Array.isArray(cfg.verifiedGroqVisionModels) ? cfg.verifiedGroqVisionModels : [];
+  const remoteGroqVision = getRemoteModelOverrides('groqVision');
   const filtered = [...new Set([
+    ...remoteGroqVision,
     ...discoveredVision,
     cfg.verifiedGroqVisionModel,
     ...ACTIVE_GROQ_VISION_MODELS
@@ -404,7 +417,11 @@ function buildOpenRouterCandidateModels({ cfg = {}, useVision = false } = {}) {
   const cfgVerifiedFree = cfgVerified && isFreeSlug(cfgVerified) ? [cfgVerified] : [];
   const cfgVerifiedPaid = cfgVerified && !isFreeSlug(cfgVerified) ? [cfgVerified] : [];
 
+  const remoteOpenRouter = getRemoteModelOverrides('openrouter')
+    .filter(m => m && !DEPRECATED_OPENROUTER_MODELS.has(m));
+
   return [...new Set([
+    ...remoteOpenRouter,
     ...curatedFree,
     ...discoveredFree,
     ...cfgVerifiedFree,
@@ -802,7 +819,9 @@ async function callMultiTierAI(prompt, options = {}) {
     const baseGemini = (typeof AIService !== 'undefined' && Array.isArray(AIService.geminiModels))
       ? AIService.geminiModels
       : ['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-flash-lite-latest', 'gemini-flash-latest'];
+    const remoteGemini = getRemoteModelOverrides('gemini');
     const geminiModelsToTry = [...new Set([
+      ...remoteGemini,
       lsModel,
       cfgModel,
       ...discoveredModels,
@@ -909,6 +928,15 @@ async function callMultiTierAI(prompt, options = {}) {
     errors: [...errors]
   });
   console.error('[callMultiTierAI] All AI providers failed:', errors);
+  const opsClient = (typeof window !== 'undefined' && window.OpsClient) || (typeof globalThis !== 'undefined' && globalThis.OpsClient) || null;
+  if (opsClient && typeof opsClient.reportError === 'function') {
+    opsClient.reportError('כשל בכל ספקי ה-AI במערכת', {
+      allAuthFailed,
+      authFailedProviders: authFailedList,
+      attemptedProviders: Array.from(attemptedProviders),
+      errors: errors.slice(0, 6)
+    });
+  }
   showToast(
     authFailedList.length > 0
       ? `שגיאת מפתח API (${authFailedList.join(', ')}) — נא לעדכן מפתחות באזור המלווים.`
@@ -1073,7 +1101,9 @@ async function callGroqPreferredAI(prompt, options = {}) {
   // Tier 3: Gemini (`gemini-2.5-flash-lite` -> `gemini-2.5-flash`, purging legacy invalid models first)
   if ((geminiKey || gatewayUrl) && !authFailedProviders.has('Gemini')) {
     const { lsModel, cfgModel, discoveredModels } = sanitizeAndReadVerifiedGeminiModel(cfg);
+    const remoteGemini = getRemoteModelOverrides('gemini');
     const geminiModelsToTry = [...new Set([
+      ...remoteGemini,
       'gemini-2.5-flash-lite',
       'gemini-2.5-flash',
       lsModel,

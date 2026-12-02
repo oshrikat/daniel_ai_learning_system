@@ -1267,6 +1267,175 @@ function renderDatabaseSwitcherSettings() {
   }
 }
 
+function normalizeCloudGatewayInputUrl(raw) {
+  return String(raw || '').trim().replace(/\/+$/, '');
+}
+
+function escapeGatewayHtml(str) {
+  return String(str === null || str === undefined ? '' : str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+/**
+ * מרנדר את כרטיס הגדרת שער הענן (Cloudflare Worker URL) ובדיקת /health מעל הכספת המקומית.
+ */
+function renderCloudGatewaySettingsCard({ geminiInput, groqInput, orInput } = {}) {
+  const settingsPanel = document.getElementById('adm-settings');
+  if (!settingsPanel && !geminiInput && !groqInput && !orInput) return;
+
+  let gwCard = document.getElementById('adm-cloud-gateway-card');
+  if (!gwCard) {
+    gwCard = document.createElement('div');
+    gwCard.id = 'adm-cloud-gateway-card';
+    gwCard.className = 'cg-section';
+    gwCard.style.cssText =
+      'margin-top: 1.5rem; background: #f8fafc; border: 1.5px solid #cbd5e1; border-right: 4px solid #0f766e; border-radius: 12px; padding: 1.1rem 1.25rem;';
+    gwCard.innerHTML = `
+      <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 0.4rem;">
+        <h4 style="margin: 0; font-size: 1.05rem;">🌐 שער ענן מאובטח (Cloudflare Worker Gateway)</h4>
+        <span class="badge-tag" style="background: #ccfbf1; color: #0f766e; font-weight: 700;">ללא צורך במפתחות בדפדפן</span>
+      </div>
+      <p class="cg-desc" style="margin: 0 0 0.85rem 0; font-size: 0.9rem; line-height: 1.5;">
+        כאשר כתובת שער הענן מוגדרת, בקשות ה-AI והדיווחים עוברות דרך השרת המאובטח. כספת המפתחות שמתחת משמשת כגיבוי מקומי.
+      </p>
+      <div class="setting-item" style="flex-direction: column; align-items: stretch; gap: 0.7rem; background: #ffffff; padding: 0.9rem; border-radius: 10px;">
+        <div>
+          <label for="cfg-cloud-gateway-url" style="display: block; font-weight: 700; font-size: 0.9rem; margin-bottom: 0.35rem;">🌐 כתובת שער הענן (Cloudflare Worker URL)</label>
+          <input type="url" id="cfg-cloud-gateway-url" class="styled-input" dir="ltr" style="width: 100%; text-align: left;" placeholder="https://your-gateway.workers.dev" autocomplete="off">
+        </div>
+        <div style="display: flex; gap: 0.75rem; flex-wrap: wrap; align-items: center;">
+          <button type="button" id="btn-test-cloud-gateway" class="primary-btn" style="background-color: #0f766e;">
+            <span>🧪 בדוק שער ענן</span>
+          </button>
+        </div>
+        <div id="cfg-cloud-gateway-status" style="display: none; padding: 0.65rem 0.9rem; border-radius: 8px; font-size: 0.9rem; line-height: 1.5;"></div>
+      </div>
+    `;
+
+    const saveKeysBtn = document.getElementById('cfg-save-keys-btn');
+    const apiSection =
+      geminiInput?.closest?.('.cg-section') ||
+      groqInput?.closest?.('.cg-section') ||
+      orInput?.closest?.('.cg-section') ||
+      saveKeysBtn?.closest?.('.cg-section') ||
+      null;
+    const vaultCard = document.getElementById('adm-key-vault-card');
+    const dbSection = document.getElementById('adm-db-switcher-section');
+
+    if (vaultCard && vaultCard.parentElement && typeof vaultCard.parentElement.insertBefore === 'function') {
+      vaultCard.parentElement.insertBefore(gwCard, vaultCard);
+    } else if (apiSection && apiSection.parentElement && typeof apiSection.parentElement.insertBefore === 'function') {
+      apiSection.parentElement.insertBefore(gwCard, apiSection.nextSibling || dbSection || null);
+    } else if (dbSection && dbSection.parentElement && typeof dbSection.parentElement.insertBefore === 'function') {
+      dbSection.parentElement.insertBefore(gwCard, dbSection);
+    } else if (settingsPanel && typeof settingsPanel.appendChild === 'function') {
+      settingsPanel.appendChild(gwCard);
+    }
+  }
+
+  const gwInput = document.getElementById('cfg-cloud-gateway-url');
+  const testGwBtn = document.getElementById('btn-test-cloud-gateway');
+  const gwStatusBox = document.getElementById('cfg-cloud-gateway-status');
+
+  const storedGw = localStorage.getItem('cloud_gateway_url') || '';
+  const remoteGw = (typeof window !== 'undefined' && window.__OPS_CONTROL__?.cloudGatewayUrl) || '';
+  if (gwInput) {
+    gwInput.value = normalizeCloudGatewayInputUrl(storedGw || remoteGw);
+  }
+
+  const persistGatewayInput = () => {
+    if (!gwInput) return '';
+    const cleaned = normalizeCloudGatewayInputUrl(gwInput.value);
+    gwInput.value = cleaned;
+    if (cleaned) {
+      localStorage.setItem('cloud_gateway_url', cleaned);
+    } else {
+      localStorage.removeItem('cloud_gateway_url');
+    }
+    return cleaned;
+  };
+
+  if (gwInput) {
+    gwInput.onchange = persistGatewayInput;
+    gwInput.onblur = persistGatewayInput;
+  }
+
+  const showGwStatus = (type, messageHtml) => {
+    if (!gwStatusBox) return;
+    gwStatusBox.style.display = 'block';
+    if (type === 'success') {
+      gwStatusBox.style.backgroundColor = '#ecfdf5';
+      gwStatusBox.style.color = '#065f46';
+      gwStatusBox.style.border = '1px solid #a7f3d0';
+    } else if (type === 'info') {
+      gwStatusBox.style.backgroundColor = '#eff6ff';
+      gwStatusBox.style.color = '#1e40af';
+      gwStatusBox.style.border = '1px solid #bfdbfe';
+    } else {
+      gwStatusBox.style.backgroundColor = '#fef2f2';
+      gwStatusBox.style.color = '#991b1b';
+      gwStatusBox.style.border = '1px solid #fecaca';
+    }
+    gwStatusBox.innerHTML = messageHtml;
+  };
+
+  if (testGwBtn) {
+    testGwBtn.onclick = async () => {
+      const gwUrl = persistGatewayInput();
+      if (!gwUrl || !/^https?:\/\//i.test(gwUrl)) {
+        showGwStatus('error', '⚠️ יש להזין כתובת תקינה המתחילה ב-https:// או http://');
+        return;
+      }
+
+      testGwBtn.disabled = true;
+      testGwBtn.innerHTML = '<span class="loading-spinner"></span> <span>בודק חיבור...</span>';
+      showGwStatus('info', '<span class="loading-spinner"></span> <span>בודק זמינות שער ענן (/health)...</span>');
+
+      try {
+        const res = await fetch(`${gwUrl}/health`, { cache: 'no-store' });
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        const data = await res.json();
+        if (!data || data.ok !== true) {
+          throw new Error('תגובת health לא תקינה');
+        }
+        const providers = data.providers || {};
+        const providerNames = [
+          ['gemini', 'Gemini'],
+          ['groq', 'Groq'],
+          ['openrouter', 'OpenRouter'],
+          ['mail', 'התראות מייל']
+        ];
+        const activeList = providerNames.filter(([k]) => Boolean(providers[k])).map(([, label]) => label);
+        const inactiveList = providerNames.filter(([k]) => !providers[k]).map(([, label]) => label);
+
+        const activeSummary = activeList.length > 0
+          ? activeList.join(', ')
+          : 'ללא ספקים פעילים כרגע';
+        const inactiveSuffix = inactiveList.length > 0
+          ? `<br><span style="font-size: 0.84rem; opacity: 0.85;">לא מוגדרים בשרת: ${inactiveList.join(', ')}</span>`
+          : '';
+
+        showGwStatus(
+          'success',
+          `🟢 <strong>שער הענן פעיל ונשמר!</strong> (גרסה ${escapeGatewayHtml(String(data.version || '-'))})<br>ספקים פעילים: <strong>${escapeGatewayHtml(activeSummary)}</strong>${inactiveSuffix}`
+        );
+        SoundService.playSuccessSound();
+      } catch (err) {
+        showGwStatus('error', `🔴 <strong>בדיקת שער הענן נכשלה:</strong> ${escapeGatewayHtml(err?.message || 'שגיאת תקשורת')}`);
+      } finally {
+        testGwBtn.disabled = false;
+        testGwBtn.innerHTML = '<span>🧪 בדוק שער ענן</span>';
+      }
+    };
+  }
+}
+
 /**
  * מרנדר את כרטיס הכספת המוצפנת להעברת מפתחות API מאובטחת בין מחשבים (`src/core/keyVault.js`).
  */
@@ -1314,9 +1483,12 @@ function renderEncryptedKeyVaultCard({ geminiInput, groqInput, orInput } = {}) {
       orInput?.closest?.('.cg-section') ||
       saveKeysBtn?.closest?.('.cg-section') ||
       null;
+    const gatewayCard = document.getElementById('adm-cloud-gateway-card');
     const dbSection = document.getElementById('adm-db-switcher-section');
 
-    if (apiSection && apiSection.parentElement && typeof apiSection.parentElement.insertBefore === 'function') {
+    if (gatewayCard && gatewayCard.parentElement && typeof gatewayCard.parentElement.insertBefore === 'function') {
+      gatewayCard.parentElement.insertBefore(vaultCard, gatewayCard.nextSibling || dbSection || null);
+    } else if (apiSection && apiSection.parentElement && typeof apiSection.parentElement.insertBefore === 'function') {
       apiSection.parentElement.insertBefore(vaultCard, apiSection.nextSibling || dbSection || null);
     } else if (dbSection && dbSection.parentElement && typeof dbSection.parentElement.insertBefore === 'function') {
       dbSection.parentElement.insertBefore(vaultCard, dbSection);
@@ -1518,6 +1690,18 @@ function renderAdminSettings() {
     localStorage.setItem('groq_api_key', gk);
     localStorage.setItem('gemini_api_key', gemk);
     localStorage.setItem('openrouter_api_key', ork);
+
+    const gwInputEl = document.getElementById('cfg-cloud-gateway-url');
+    if (gwInputEl) {
+      const cleanedGw = normalizeCloudGatewayInputUrl(gwInputEl.value);
+      gwInputEl.value = cleanedGw;
+      if (cleanedGw) {
+        localStorage.setItem('cloud_gateway_url', cleanedGw);
+      } else {
+        localStorage.removeItem('cloud_gateway_url');
+      }
+    }
+
     saveAppState();
   };
 
@@ -1695,7 +1879,10 @@ function renderAdminSettings() {
     };
   }
 
-  // Encrypted Cross-Device API Key Vault Card (below API keys inputs)
+  // Cloud Gateway Card (right above Encrypted Key Vault local backup card)
+  renderCloudGatewaySettingsCard({ geminiInput, groqInput, orInput });
+
+  // Encrypted Cross-Device API Key Vault Card (local backup below Cloud Gateway)
   renderEncryptedKeyVaultCard({ geminiInput, groqInput, orInput });
 
   // 3-Tier Database Switcher Section

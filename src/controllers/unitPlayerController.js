@@ -165,6 +165,20 @@ function renderUnitPlayer(unitId) {
           unit.completed = true;
           unit.isNewExam = false;
           saveAppState();
+          const opsClient = (typeof window !== 'undefined' && window.OpsClient) || (typeof globalThis !== 'undefined' && globalThis.OpsClient) || null;
+          if (opsClient && typeof opsClient.reportAchievement === 'function') {
+            opsClient.reportAchievement(
+              unit.isSummaryExam ? `הושלם מבחן מסכם: ${unit.title || ''}` : `הושלמה יחידה: ${unit.title || ''}`,
+              {
+                milestone: unit.isSummaryExam ? 'summary_exam_block_completed' : 'curriculum_unit_completed',
+                unitId: uid,
+                unitTitle: unit.title || '',
+                trackId: targetTrackId,
+                trackLabel: activeTrack.label || '',
+                stars: Number(appState.studyHelpStats?.totalStars) || 0
+              }
+            );
+          }
           SoundService.playSuccessSound();
           showToast(`כל הכבוד! יחידה "${unit.title}" הושלמה בהצלחה! 🌟`);
           if (compBox) compBox.style.display = 'block';
@@ -480,6 +494,17 @@ function renderUnitPlayer(unitId) {
           SoundService.playSuccessSound();
           showToast(`כל הכבוד! היחידה "${unit.title}" הושלמה! ⭐`);
           saveAppState();
+          const opsClient = (typeof window !== 'undefined' && window.OpsClient) || (typeof globalThis !== 'undefined' && globalThis.OpsClient) || null;
+          if (opsClient && typeof opsClient.reportAchievement === 'function') {
+            opsClient.reportAchievement(`הושלמה יחידה: ${unit.title || ''}`, {
+              milestone: 'curriculum_unit_completed',
+              unitId: unit.id || '',
+              unitTitle: unit.title || '',
+              trackId: activeTrack?.id || '',
+              rating,
+              stars: Number(appState.studyHelpStats?.totalStars) || 0
+            });
+          }
           renderUnitPlayer(unit.id);
         };
       });
@@ -626,6 +651,19 @@ function finishCheckpointTest() {
     currentCheckpoint.isPassed = true;
     saveAppState();
     SoundService.playSuccessSound();
+  }
+  const opsClient = (typeof window !== 'undefined' && window.OpsClient) || (typeof globalThis !== 'undefined' && globalThis.OpsClient) || null;
+  if (opsClient && typeof opsClient.reportAchievement === 'function') {
+    opsClient.reportAchievement(`הושלם מבחן שלב: ${currentCheckpoint.title || ''} (${finalScore}%)`, {
+      milestone: 'checkpoint_completed',
+      checkpointId: currentCheckpoint.id || '',
+      title: currentCheckpoint.title || '',
+      score: finalScore,
+      passed,
+      correctCount: correct,
+      totalQuestions: total,
+      stars: Number(appState.studyHelpStats?.totalStars) || 0
+    });
   }
 
   const area = document.getElementById('checkpoint-content-area');
@@ -1034,6 +1072,19 @@ async function submitAccountingSummaryExam() {
 
   if (evaluation.passed && typeof SoundService !== 'undefined') {
     SoundService.playSuccessSound();
+  }
+
+  const opsClient = (typeof window !== 'undefined' && window.OpsClient) || (typeof globalThis !== 'undefined' && globalThis.OpsClient) || null;
+  if (opsClient && typeof opsClient.reportAchievement === 'function') {
+    opsClient.reportAchievement(`הושלם מבחן מסכם: ${activeExam.title || 'חשבונאות'} (${evaluation.score}%)`, {
+      milestone: 'summary_exam_completed',
+      examTitle: activeExam.title || '',
+      score: Number(evaluation.score) || 0,
+      passed: Boolean(evaluation.passed),
+      correctCount: Number(evaluation.correctCount) || 0,
+      totalQuestions: questions.length,
+      stars: Number(appState.studyHelpStats?.totalStars) || 0
+    });
   }
 
   renderAccountingExamResults(evaluation, questions, userAnswers, activeExam.title);
