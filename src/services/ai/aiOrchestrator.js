@@ -12,7 +12,300 @@ const DEPRECATED_OPENROUTER_MODELS = new Set([
   'openai/gpt-3.5-turbo'
 ]);
 
-const GROQ_VISION_MODEL_RE = /llama-4-scout|llama-4-maverick|vision/i;
+const GROQ_VISION_MODEL_RE = /qwen3\.8|qwen\/qwen3\.8-27b|vision/i;
+
+const RETIRED_GROQ_MODELS = new Set([
+  'meta-llama/llama-4-scout-17b-16e-instruct',
+  'qwen/qwen3-32b',
+  'llama-3.3-70b-versatile',
+  'llama-3.1-8b-instant'
+]);
+
+const ACTIVE_GROQ_TEXT_MODELS = [
+  'openai/gpt-oss-120b',
+  'openai/gpt-oss-20b'
+];
+
+const ACTIVE_GROQ_VISION_MODELS = [
+  'qwen/qwen3.8-27b'
+];
+
+function isRetiredGroqModelId(id) {
+  const trimmed = String(id || '').trim();
+  if (!trimmed) return true;
+  if (RETIRED_GROQ_MODELS.has(trimmed)) return true;
+  return /allam-2-7b|orpheus|whisper|guard|llama-4-scout|qwen3-32b|llama-3\.3-70b-versatile|llama-3\.1-8b-instant/i.test(trimmed);
+}
+
+function isValidGroqVisionModelId(id) {
+  const trimmed = String(id || '').trim();
+  if (!trimmed || isRetiredGroqModelId(trimmed)) return false;
+  if (/gpt-oss/i.test(trimmed)) return false;
+  return GROQ_VISION_MODEL_RE.test(trimmed);
+}
+
+function sanitizeAndFilterGroqModels(cfg) {
+  try {
+    const lsGroq = localStorage.getItem('verified_groq_model') || '';
+    if (lsGroq && isRetiredGroqModelId(lsGroq)) {
+      localStorage.removeItem('verified_groq_model');
+    }
+  } catch (_e) {}
+
+  if (cfg && typeof cfg === 'object') {
+    if (cfg.verifiedGroqModel && (isRetiredGroqModelId(cfg.verifiedGroqModel) || GROQ_VISION_MODEL_RE.test(cfg.verifiedGroqModel))) {
+      cfg.verifiedGroqModel = '';
+    }
+    if (Array.isArray(cfg.verifiedGroqModels)) {
+      cfg.verifiedGroqModels = cfg.verifiedGroqModels.filter(m => !isRetiredGroqModelId(m) && !GROQ_VISION_MODEL_RE.test(m));
+    }
+    if (cfg.verifiedGroqVisionModel && !isValidGroqVisionModelId(cfg.verifiedGroqVisionModel)) {
+      cfg.verifiedGroqVisionModel = '';
+    }
+    if (Array.isArray(cfg.verifiedGroqVisionModels)) {
+      cfg.verifiedGroqVisionModels = cfg.verifiedGroqVisionModels.filter(isValidGroqVisionModelId);
+    }
+  }
+
+  if (typeof appState !== 'undefined' && appState?.apiConfig) {
+    const ac = appState.apiConfig;
+    if (ac.verifiedGroqModel && (isRetiredGroqModelId(ac.verifiedGroqModel) || GROQ_VISION_MODEL_RE.test(ac.verifiedGroqModel))) {
+      ac.verifiedGroqModel = '';
+    }
+    if (Array.isArray(ac.verifiedGroqModels)) {
+      ac.verifiedGroqModels = ac.verifiedGroqModels.filter(m => !isRetiredGroqModelId(m) && !GROQ_VISION_MODEL_RE.test(m));
+    }
+    if (ac.verifiedGroqVisionModel && !isValidGroqVisionModelId(ac.verifiedGroqVisionModel)) {
+      ac.verifiedGroqVisionModel = '';
+    }
+    if (Array.isArray(ac.verifiedGroqVisionModels)) {
+      ac.verifiedGroqVisionModels = ac.verifiedGroqVisionModels.filter(isValidGroqVisionModelId);
+    }
+  }
+}
+
+function buildValidGroqTextModels(cfg = {}) {
+  sanitizeAndFilterGroqModels(cfg);
+  const discovered = Array.isArray(cfg.verifiedGroqModels) ? cfg.verifiedGroqModels : [];
+  return [...new Set([
+    ...ACTIVE_GROQ_TEXT_MODELS,
+    cfg.verifiedGroqModel,
+    ...discovered
+  ].filter(m => m && !isRetiredGroqModelId(m) && !GROQ_VISION_MODEL_RE.test(m)))];
+}
+
+function buildValidGroqVisionModels(cfg = {}) {
+  sanitizeAndFilterGroqModels(cfg);
+  const discoveredVision = Array.isArray(cfg.verifiedGroqVisionModels) ? cfg.verifiedGroqVisionModels : [];
+  const filtered = [...new Set([
+    ...discoveredVision,
+    cfg.verifiedGroqVisionModel,
+    ...ACTIVE_GROQ_VISION_MODELS
+  ].filter(isValidGroqVisionModelId))];
+  return filtered.length > 0 ? filtered : [...ACTIVE_GROQ_VISION_MODELS];
+}
+
+/**
+ * Validates AI responses when `options.jsonMode === true`.
+ * Rejects plain-text or unparseable HTTP 200 replies so fallback continues cleanly.
+ * @param {string} reply
+ * @param {object} options
+ * @param {string} providerLabel
+ * @param {string} model
+ * @returns {string}
+ */
+function validateJsonModeReply(reply, options, providerLabel, model) {
+  if (!reply || !options?.jsonMode) return reply;
+  const parser = (typeof AIService !== 'undefined' && typeof AIService.cleanAndParseJSON === 'function')
+    ? AIService.cleanAndParseJSON.bind(AIService)
+    : null;
+  if (!parser) return reply;
+  const parsed = parser(reply);
+  if (parsed === null) {
+    console.warn(`[AI JSON Guard] Invalid JSON in jsonMode, trying next model... (${providerLabel}: ${model})`);
+    const err = new Error(`${providerLabel} (${model}): Invalid JSON in jsonMode`);
+    err.isJsonValidationError = true;
+    throw err;
+  }
+  return reply;
+}
+
+/**
+ * Returns the configured Cloudflare Worker AI Gateway base URL if present, without trailing slashes.
+ * @returns {string}
+ */
+function getConfiguredCloudGatewayUrl() {
+  let url = '';
+  try {
+    if (typeof window !== 'undefined' && window.__OPS_CONTROL__ && typeof window.__OPS_CONTROL__.cloudGatewayUrl === 'string') {
+      url = window.__OPS_CONTROL__.cloudGatewayUrl;
+    } else if (typeof globalThis !== 'undefined' && globalThis.__OPS_CONTROL__ && typeof globalThis.__OPS_CONTROL__.cloudGatewayUrl === 'string') {
+      url = globalThis.__OPS_CONTROL__.cloudGatewayUrl;
+    } else if (typeof localStorage !== 'undefined') {
+      url = localStorage.getItem('cloud_gateway_url') || '';
+    }
+  } catch (_e) {}
+  return String(url || '').trim().replace(/\/+$/, '');
+}
+
+/**
+ * Sends a unified AI request through the configured Cloud Gateway (`POST ${gatewayUrl}/api/ai`),
+ * requiring zero client-side API keys. Marks network/5xx errors with `err.isGatewayTransient = true`.
+ * @param {string} gatewayUrl
+ * @param {{ provider: string, model: string, prompt: string, options?: object }} payload
+ * @returns {Promise<string>}
+ */
+async function callCloudGatewayAI(gatewayUrl, { provider, model, prompt, options = {} } = {}) {
+  const baseUrl = String(gatewayUrl || '').trim().replace(/\/+$/, '');
+  if (!baseUrl) {
+    const err = new Error('Missing Cloud Gateway URL');
+    err.isGatewayTransient = true;
+    throw err;
+  }
+  if (options.abortSignal && options.abortSignal.aborted) {
+    throw createOrchestratorAbortError();
+  }
+
+  const timeoutMs = options.timeoutMs || 35000;
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  let timedOut = false;
+  let onExternalAbort = null;
+
+  if (controller && options.abortSignal) {
+    if (options.abortSignal.aborted) {
+      controller.abort();
+    } else if (typeof options.abortSignal.addEventListener === 'function') {
+      onExternalAbort = () => controller.abort();
+      options.abortSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+
+  const timer = controller
+    ? setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, timeoutMs)
+    : null;
+
+  const safeOptions = { ...(options || {}) };
+  delete safeOptions.abortSignal;
+  delete safeOptions._initialErrors;
+  delete safeOptions._initialAuthFailedProviders;
+  delete safeOptions._initialAttemptedProviders;
+  delete safeOptions._skipResetLastFailure;
+
+  let res;
+  try {
+    res = await fetch(`${baseUrl}/api/ai`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        provider,
+        model,
+        prompt,
+        options: safeOptions
+      }),
+      ...(controller ? { signal: controller.signal } : {})
+    });
+  } catch (err) {
+    if (options.abortSignal && options.abortSignal.aborted) {
+      if (err && err.name === 'AbortError') throw err;
+      throw createOrchestratorAbortError();
+    }
+    if (err && err.name === 'AbortError' && timedOut) {
+      const timeoutErr = new Error(`Cloud Gateway (${provider}/${model}) timed out after ${timeoutMs}ms`);
+      timeoutErr.isGatewayTransient = true;
+      throw timeoutErr;
+    }
+    if (err && typeof err === 'object') {
+      err.isGatewayTransient = true;
+    }
+    throw err;
+  } finally {
+    if (timer) clearTimeout(timer);
+    if (onExternalAbort && options.abortSignal && typeof options.abortSignal.removeEventListener === 'function') {
+      options.abortSignal.removeEventListener('abort', onExternalAbort);
+    }
+  }
+
+  if (!res.ok) {
+    let detail = '';
+    try {
+      const errData = await res.json();
+      detail = errData?.error || errData?.message || '';
+    } catch (_e) {}
+    const err = new Error(`Cloud Gateway (${provider}/${model}) HTTP ${res.status}${detail ? `: ${detail}` : ''}`);
+    err.status = res.status;
+    if (res.status >= 500 || res.status === 429 || res.status === 408) {
+      err.isGatewayTransient = true;
+    }
+    throw err;
+  }
+
+  const data = await res.json();
+  const rawReply =
+    (typeof data === 'string' ? data : null) ||
+    data?.reply ||
+    data?.text ||
+    data?.content ||
+    data?.choices?.[0]?.message?.content ||
+    data?.candidates?.[0]?.content?.parts?.[0]?.text ||
+    '';
+  const cleanReply = sanitizeHebrewPedagogicalOutput(String(rawReply || ''));
+  if (!cleanReply) {
+    const emptyErr = new Error(`Cloud Gateway (${provider}/${model}) returned empty content`);
+    emptyErr.isGatewayTransient = true;
+    throw emptyErr;
+  }
+  return cleanReply;
+}
+
+/**
+ * Unified model caller supporting Cloud Gateway priority with automatic local-key fallback on
+ * network/5xx errors, plus strict JSON-mode output validation.
+ */
+async function invokeModelWithGatewayAndJsonGuard({
+  provider,
+  providerLabel,
+  model,
+  promptText,
+  callOptions,
+  gatewayUrl,
+  localKey,
+  directInvokeFn
+}) {
+  if (gatewayUrl) {
+    try {
+      const gwReply = await callCloudGatewayAI(gatewayUrl, {
+        provider,
+        model,
+        prompt: promptText,
+        options: callOptions
+      });
+      return validateJsonModeReply(gwReply, callOptions, providerLabel, model);
+    } catch (gwErr) {
+      if (callOptions.abortSignal?.aborted || (gwErr && gwErr.name === 'AbortError')) {
+        throw gwErr;
+      }
+      const canFallbackToLocal =
+        Boolean(localKey) &&
+        !gwErr?.isJsonValidationError &&
+        (Boolean(gwErr?.isGatewayTransient) || Number(gwErr?.status) >= 500);
+      if (canFallbackToLocal) {
+        console.warn(`[AI Gateway Fallback] ${providerLabel} (${model}) gateway error (${gwErr.message}); falling back to local key.`);
+      } else {
+        throw gwErr;
+      }
+    }
+  }
+
+  if (!localKey) {
+    throw new Error(`No local ${providerLabel} API key configured`);
+  }
+
+  const directReply = await directInvokeFn(localKey, promptText, model, callOptions);
+  return validateJsonModeReply(directReply, callOptions, providerLabel, model);
+}
 
 /**
  * Validates that a Gemini model ID is current and not a retired/non-existent legacy alias.
@@ -155,9 +448,13 @@ async function callOpenRouterWith402Retry(apiKey, promptText, model, callOptions
 
 if (typeof window !== 'undefined') {
   window.isValidGeminiModelId = isValidGeminiModelId;
+  window.getConfiguredCloudGatewayUrl = getConfiguredCloudGatewayUrl;
+  window.callCloudGatewayAI = callCloudGatewayAI;
 }
 if (typeof globalThis !== 'undefined') {
   globalThis.isValidGeminiModelId = isValidGeminiModelId;
+  globalThis.getConfiguredCloudGatewayUrl = getConfiguredCloudGatewayUrl;
+  globalThis.callCloudGatewayAI = callCloudGatewayAI;
 }
 
 /**
@@ -283,7 +580,11 @@ callOpenRouterAPI = async function (apiKey, prompt, explicitModel = '', options 
     }
   }
 
-  if (!res.ok) throw new Error(`OpenRouter (${model}) HTTP ${res.status}`);
+  if (!res.ok) {
+    const err = new Error(`OpenRouter (${model}) HTTP ${res.status}`);
+    err.status = res.status;
+    throw err;
+  }
   const data = await res.json();
   const choice = data?.choices?.[0]?.message;
   const text = sanitizeHebrewPedagogicalOutput(choice?.content || choice?.reasoning_content || choice?.reasoning || '');
@@ -342,6 +643,8 @@ async function callMultiTierAI(prompt, options = {}) {
     setLastAiChainFailure(null);
   }
 
+  const gatewayUrl = getConfiguredCloudGatewayUrl();
+
   const normalizedImages = Array.isArray(options.inlineImages) && options.inlineImages.length > 0
     ? options.inlineImages
     : (Array.isArray(options.images) ? options.images : []);
@@ -355,53 +658,33 @@ async function callMultiTierAI(prompt, options = {}) {
     ...(hasImages ? { inlineImages: normalizedImages, images: normalizedImages } : {})
   };
 
-  const buildGroqTextModels = () => {
-    const discovered = Array.isArray(cfg.verifiedGroqModels) ? cfg.verifiedGroqModels : [];
-    return [...new Set([
-      ...discovered,
-      'llama-3.3-70b-versatile',
-      'openai/gpt-oss-120b',
-      'qwen/qwen3-32b',
-      cfg.verifiedGroqModel,
-      'llama-3.1-8b-instant'
-    ].filter(m => m && !/qwen3\.8|allam-2-7b|orpheus|whisper|guard/i.test(m)))];
-  };
-
   const tryGroqTier = async (forceTextOnly = false) => {
-    if (!grokKey || authFailedProviders.has('Groq')) return null;
-    const isGroq = grokKey.startsWith('gsk_');
+    if ((!grokKey && !gatewayUrl) || authFailedProviders.has('Groq')) return null;
+    const isGroq = grokKey ? grokKey.startsWith('gsk_') : true;
     const useVision = hasImages && !forceTextOnly;
 
-    // Groq Vision only supports JPEG/PNG images (not application/pdf)
-    const jpegImages = normalizedImages.filter(
-      img => img && (img.data || img.dataUrl || img.url) && !img.isNativePdf && img.mimeType !== 'application/pdf'
-    );
+    // Groq Vision only supports up to 3 JPEG/PNG images (not application/pdf)
+    const jpegImages = normalizedImages
+      .filter(img => img && (img.data || img.dataUrl || img.url) && !img.isNativePdf && img.mimeType !== 'application/pdf')
+      .slice(0, 3);
     if (useVision && jpegImages.length === 0) {
       return null;
     }
 
     let groqModelsToTry = [];
     if (useVision && isGroq) {
-      const discoveredVision = Array.isArray(cfg.verifiedGroqVisionModels) ? cfg.verifiedGroqVisionModels : [];
-      groqModelsToTry = [...new Set([
-        ...discoveredVision,
-        cfg.verifiedGroqVisionModel,
-        'meta-llama/llama-4-scout-17b-16e-instruct'
-      ].filter(m => m && GROQ_VISION_MODEL_RE.test(String(m))))];
-      if (groqModelsToTry.length === 0) {
-        groqModelsToTry = ['meta-llama/llama-4-scout-17b-16e-instruct'];
-      }
+      groqModelsToTry = buildValidGroqVisionModels(cfg);
     } else if (isGroq) {
-      groqModelsToTry = buildGroqTextModels();
+      groqModelsToTry = buildValidGroqTextModels(cfg);
     } else {
       groqModelsToTry = ['grok-2-latest'];
     }
 
-    // Strict Vision Model Guard: never allow text-only models (e.g. openai/gpt-oss-20b) in Vision mode
+    // Strict Vision Model Guard: only active Groq vision models (`qwen/qwen3.8-27b`) may run in Vision mode
     if (useVision) {
-      groqModelsToTry = groqModelsToTry.filter(m => GROQ_VISION_MODEL_RE.test(String(m || '')));
+      groqModelsToTry = groqModelsToTry.filter(isValidGroqVisionModelId);
       if (isGroq && groqModelsToTry.length === 0) {
-        groqModelsToTry = ['meta-llama/llama-4-scout-17b-16e-instruct'];
+        groqModelsToTry = [...ACTIVE_GROQ_VISION_MODELS];
       }
       if (groqModelsToTry.length === 0) return null;
     }
@@ -429,7 +712,16 @@ async function callMultiTierAI(prompt, options = {}) {
         throw createOrchestratorAbortError();
       }
       try {
-        const reply = await callGrokAPI(grokKey, activePrompt, model, groqCallOptions);
+        const reply = await invokeModelWithGatewayAndJsonGuard({
+          provider: 'groq',
+          providerLabel: 'Groq/Grok',
+          model,
+          promptText: activePrompt,
+          callOptions: groqCallOptions,
+          gatewayUrl,
+          localKey: grokKey,
+          directInvokeFn: (k, p, m, opts) => callGrokAPI(k, p, m, opts)
+        });
         if (options.abortSignal?.aborted) {
           throw createOrchestratorAbortError();
         }
@@ -454,7 +746,7 @@ async function callMultiTierAI(prompt, options = {}) {
   };
 
   const tryOpenRouterTier = async (forceTextOnly = false) => {
-    if (!orKey || authFailedProviders.has('OpenRouter')) return null;
+    if ((!orKey && !gatewayUrl) || authFailedProviders.has('OpenRouter')) return null;
     const useVision = hasImages && !forceTextOnly;
     const orModels = buildOpenRouterCandidateModels({ cfg, useVision });
 
@@ -471,7 +763,16 @@ async function callMultiTierAI(prompt, options = {}) {
         throw createOrchestratorAbortError();
       }
       try {
-        const reply = await callOpenRouterWith402Retry(orKey, activePrompt, model, orCallOptions);
+        const reply = await invokeModelWithGatewayAndJsonGuard({
+          provider: 'openrouter',
+          providerLabel: 'OpenRouter',
+          model,
+          promptText: activePrompt,
+          callOptions: orCallOptions,
+          gatewayUrl,
+          localKey: orKey,
+          directInvokeFn: (k, p, m, opts) => callOpenRouterWith402Retry(k, p, m, opts)
+        });
         if (options.abortSignal?.aborted) {
           throw createOrchestratorAbortError();
         }
@@ -496,7 +797,7 @@ async function callMultiTierAI(prompt, options = {}) {
   };
 
   const tryGeminiTier = async () => {
-    if (!geminiKey || authFailedProviders.has('Gemini')) return null;
+    if ((!geminiKey && !gatewayUrl) || authFailedProviders.has('Gemini')) return null;
     const { lsModel, cfgModel, discoveredModels } = sanitizeAndReadVerifiedGeminiModel(cfg);
     const baseGemini = (typeof AIService !== 'undefined' && Array.isArray(AIService.geminiModels))
       ? AIService.geminiModels
@@ -524,7 +825,16 @@ async function callMultiTierAI(prompt, options = {}) {
         throw createOrchestratorAbortError();
       }
       try {
-        const reply = await callGeminiAPI(model, geminiKey, prompt, geminiOptions);
+        const reply = await invokeModelWithGatewayAndJsonGuard({
+          provider: 'gemini',
+          providerLabel: 'Gemini',
+          model,
+          promptText: prompt,
+          callOptions: geminiOptions,
+          gatewayUrl,
+          localKey: geminiKey,
+          directInvokeFn: (k, p, m, opts) => callGeminiAPI(m, k, p, opts)
+        });
         if (options.abortSignal?.aborted) {
           throw createOrchestratorAbortError();
         }
@@ -647,6 +957,7 @@ async function callGroqPreferredAI(prompt, options = {}) {
     ''
   );
 
+  const gatewayUrl = getConfiguredCloudGatewayUrl();
   const normalizedImages = Array.isArray(options.inlineImages) && options.inlineImages.length > 0
     ? options.inlineImages
     : (Array.isArray(options.images) ? options.images : []);
@@ -661,14 +972,15 @@ async function callGroqPreferredAI(prompt, options = {}) {
     ...options,
     temperature: typeof options.temperature === 'number' ? options.temperature : 0.2,
     maxTokens: options.maxTokens || 1500,
-    timeoutMs: options.timeoutMs || 25000
+    timeoutMs: options.timeoutMs || 25000,
+    jsonMode: Boolean(options.jsonMode)
   };
 
-  // Tier 1: Verified Groq text model cascade (`llama-3.3-70b-versatile`, `openai/gpt-oss-120b`, `qwen/qwen3-32b`)
-  if (grokKey && !hasImages && !authFailedProviders.has('Groq')) {
-    const isGroq = grokKey.startsWith('gsk_');
+  // Tier 1: Active Groq text model cascade (`openai/gpt-oss-120b` -> `openai/gpt-oss-20b`)
+  if ((grokKey || gatewayUrl) && !hasImages && !authFailedProviders.has('Groq')) {
+    const isGroq = grokKey ? grokKey.startsWith('gsk_') : true;
     const groqModelsToTry = isGroq
-      ? ['llama-3.3-70b-versatile', 'openai/gpt-oss-120b', 'qwen/qwen3-32b']
+      ? buildValidGroqTextModels(cfg)
       : ['grok-2-latest'];
 
     attemptedProviders.add('Groq');
@@ -677,7 +989,16 @@ async function callGroqPreferredAI(prompt, options = {}) {
         throw createOrchestratorAbortError();
       }
       try {
-        const reply = await callGrokAPI(grokKey, prompt, model, fastOptions);
+        const reply = await invokeModelWithGatewayAndJsonGuard({
+          provider: 'groq',
+          providerLabel: 'Groq/Grok',
+          model,
+          promptText: prompt,
+          callOptions: fastOptions,
+          gatewayUrl,
+          localKey: grokKey,
+          directInvokeFn: (k, p, m, opts) => callGrokAPI(k, p, m, opts)
+        });
         if (options.abortSignal?.aborted) {
           throw createOrchestratorAbortError();
         }
@@ -701,8 +1022,8 @@ async function callGroqPreferredAI(prompt, options = {}) {
     }
   }
 
-  // Tier 2: OpenRouter (free-first cascade + HTTP 402 maxTokens retry)
-  if (orKey && !authFailedProviders.has('OpenRouter')) {
+  // Tier 2: OpenRouter (free-first cascade + HTTP 402 maxTokens retry + jsonMode guard)
+  if ((orKey || gatewayUrl) && !authFailedProviders.has('OpenRouter')) {
     const orModelsToTry = buildOpenRouterCandidateModels({ cfg, useVision: hasImages });
 
     const orOptions = {
@@ -716,7 +1037,16 @@ async function callGroqPreferredAI(prompt, options = {}) {
         throw createOrchestratorAbortError();
       }
       try {
-        const reply = await callOpenRouterWith402Retry(orKey, prompt, model, orOptions);
+        const reply = await invokeModelWithGatewayAndJsonGuard({
+          provider: 'openrouter',
+          providerLabel: 'OpenRouter',
+          model,
+          promptText: prompt,
+          callOptions: orOptions,
+          gatewayUrl,
+          localKey: orKey,
+          directInvokeFn: (k, p, m, opts) => callOpenRouterWith402Retry(k, p, m, opts)
+        });
         if (options.abortSignal?.aborted) {
           throw createOrchestratorAbortError();
         }
@@ -741,7 +1071,7 @@ async function callGroqPreferredAI(prompt, options = {}) {
   }
 
   // Tier 3: Gemini (`gemini-2.5-flash-lite` -> `gemini-2.5-flash`, purging legacy invalid models first)
-  if (geminiKey && !authFailedProviders.has('Gemini')) {
+  if ((geminiKey || gatewayUrl) && !authFailedProviders.has('Gemini')) {
     const { lsModel, cfgModel, discoveredModels } = sanitizeAndReadVerifiedGeminiModel(cfg);
     const geminiModelsToTry = [...new Set([
       'gemini-2.5-flash-lite',
@@ -764,7 +1094,16 @@ async function callGroqPreferredAI(prompt, options = {}) {
         throw createOrchestratorAbortError();
       }
       try {
-        const reply = await callGeminiAPI(model, geminiKey, prompt, geminiOptions);
+        const reply = await invokeModelWithGatewayAndJsonGuard({
+          provider: 'gemini',
+          providerLabel: 'Gemini',
+          model,
+          promptText: prompt,
+          callOptions: geminiOptions,
+          gatewayUrl,
+          localKey: geminiKey,
+          directInvokeFn: (k, p, m, opts) => callGeminiAPI(m, k, p, opts)
+        });
         if (options.abortSignal?.aborted) {
           throw createOrchestratorAbortError();
         }
@@ -820,10 +1159,12 @@ const AIService = {
   ],
 
   groqModels: [
-    'llama-3.3-70b-versatile',
     'openai/gpt-oss-120b',
-    'qwen/qwen3-32b',
-    'llama-3.1-8b-instant'
+    'openai/gpt-oss-20b'
+  ],
+
+  groqVisionModels: [
+    'qwen/qwen3.8-27b'
   ],
 
   openrouterModels: [
@@ -838,6 +1179,7 @@ const AIService = {
     if (!key) return { success: false, error: 'לא הוזן מפתח API של Groq.' };
     const t0 = performance.now();
 
+    sanitizeAndFilterGroqModels(appState?.apiConfig);
     let candidateModels = [...this.groqModels];
     const discoveredVision = [];
     try {
@@ -855,12 +1197,12 @@ const AIService = {
             return outMod.includes('text');
           })
           .map(m => m.id)
-          .filter(id => id && !/whisper|tts|orpheus|guard|safeguard|embed|allam-2-7b|qwen3\.8/i.test(id));
+          .filter(id => id && !isRetiredGroqModelId(id) && !GROQ_VISION_MODEL_RE.test(id));
 
         rawItems.forEach(m => {
           const mid = String(m?.id || '').trim();
           const inMod = Array.isArray(m?.input_modalities) ? m.input_modalities : [];
-          if (mid && (inMod.includes('image') || /llama-4-scout|llama-4-maverick|vision/i.test(mid)) && !/qwen3\.8/i.test(mid)) {
+          if (mid && (inMod.includes('image') || GROQ_VISION_MODEL_RE.test(mid)) && isValidGroqVisionModelId(mid)) {
             discoveredVision.push(mid);
           }
         });
@@ -868,16 +1210,17 @@ const AIService = {
           appState.apiConfig.verifiedGroqVisionModels = [...new Set(discoveredVision)];
           appState.apiConfig.verifiedGroqVisionModel = appState.apiConfig.verifiedGroqVisionModels[0];
         } else {
-          appState.apiConfig.verifiedGroqVisionModels = ['meta-llama/llama-4-scout-17b-16e-instruct'];
-          appState.apiConfig.verifiedGroqVisionModel = 'meta-llama/llama-4-scout-17b-16e-instruct';
+          appState.apiConfig.verifiedGroqVisionModels = [...ACTIVE_GROQ_VISION_MODELS];
+          appState.apiConfig.verifiedGroqVisionModel = ACTIVE_GROQ_VISION_MODELS[0];
         }
 
         if (availableIds.length > 0) {
-          const textOnly = availableIds.filter(id => !/llama-4-scout|llama-4-maverick|vision/i.test(id));
-          const prioritized = this.groqModels.filter(m => textOnly.includes(m));
-          const others = textOnly.filter(m => !prioritized.includes(m));
+          const prioritized = this.groqModels.filter(m => availableIds.includes(m));
+          const others = availableIds.filter(m => !prioritized.includes(m));
           candidateModels = [...new Set([...prioritized, ...others])];
         }
+      } else if (modelsResp.status === 401 || modelsResp.status === 403) {
+        return { success: false, error: `מפתח ה-API של Groq נדחה (HTTP ${modelsResp.status}).` };
       }
     } catch (e) {
       console.warn('Groq model discovery fallback:', e);

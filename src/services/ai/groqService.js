@@ -1,7 +1,14 @@
+const GROQ_RETIRED_MODEL_SET = new Set([
+  'meta-llama/llama-4-scout-17b-16e-instruct',
+  'qwen/qwen3-32b',
+  'llama-3.3-70b-versatile',
+  'llama-3.1-8b-instant'
+]);
+
 /**
  * Tier 2 (Fast Primary for Text / Socratic Tutor): Groq / Grok (xAI) API
  * Includes a 25-second AbortController timeout, explicit temperature (0.2 default),
- * JPEG-only Vision filtering with max_tokens <= 4096 cap, and Hebrew-only system guard.
+ * JPEG-only Vision filtering (max 3 images for qwen/qwen3.8-27b + JSON mode), and Hebrew-only system guard.
  * @param {string} apiKey
  * @param {string} prompt
  * @param {string} explicitModel
@@ -18,19 +25,28 @@ async function callGrokAPI(apiKey, prompt, explicitModel = '', options = {}) {
   const rawImages = Array.isArray(options.images) && options.images.length > 0
     ? options.images
     : (Array.isArray(options.inlineImages) ? options.inlineImages : []);
-  const validJpegImages = rawImages.filter(
-    img => img && (img.url || img.data || img.dataUrl) && !img.isNativePdf && img.mimeType !== 'application/pdf'
-  );
+  const validJpegImages = rawImages
+    .filter(img => img && (img.url || img.data || img.dataUrl) && !img.isNativePdf && img.mimeType !== 'application/pdf')
+    .slice(0, 3);
   const hasVisionImages = validJpegImages.length > 0;
 
-  let model = explicitModel;
-  if (!model) {
+  let model = String(explicitModel || '').trim();
+  const isInvalidOrRetiredGroqModel = !model
+    || (isGroq && GROQ_RETIRED_MODEL_SET.has(model))
+    || (isGroq && hasVisionImages && !/qwen3\.8|vision/i.test(model));
+  if (isInvalidOrRetiredGroqModel) {
     if (hasVisionImages && isGroq) {
-      model = appState?.apiConfig?.verifiedGroqVisionModel || 'meta-llama/llama-4-scout-17b-16e-instruct';
+      const cachedVision = String(appState?.apiConfig?.verifiedGroqVisionModel || '').trim();
+      model = (cachedVision && !GROQ_RETIRED_MODEL_SET.has(cachedVision) && /qwen3\.8|vision/i.test(cachedVision))
+        ? cachedVision
+        : 'qwen/qwen3.8-27b';
+    } else if (isGroq) {
+      const cachedText = String(appState?.apiConfig?.verifiedGroqModel || '').trim();
+      model = (cachedText && !GROQ_RETIRED_MODEL_SET.has(cachedText))
+        ? cachedText
+        : 'openai/gpt-oss-120b';
     } else {
-      model = isGroq
-        ? (appState?.apiConfig?.verifiedGroqModel || 'llama-3.3-70b-versatile')
-        : 'grok-2-latest';
+      model = 'grok-2-latest';
     }
   }
 
@@ -101,7 +117,7 @@ async function callGrokAPI(apiKey, prompt, explicitModel = '', options = {}) {
         messages,
         temperature,
         max_tokens: maxTokens,
-        ...(options.jsonMode && !hasVisionImages ? { response_format: { type: 'json_object' } } : {})
+        ...(options.jsonMode && (!hasVisionImages || /qwen3\.8/i.test(model)) ? { response_format: { type: 'json_object' } } : {})
       }),
       ...(controller ? { signal: controller.signal } : {})
     });
@@ -121,7 +137,11 @@ async function callGrokAPI(apiKey, prompt, explicitModel = '', options = {}) {
     }
   }
 
-  if (!res.ok) throw new Error(`Groq/Grok (${model}) HTTP ${res.status}`);
+  if (!res.ok) {
+    const err = new Error(`Groq/Grok (${model}) HTTP ${res.status}`);
+    err.status = res.status;
+    throw err;
+  }
   const data = await res.json();
   const choice = data?.choices?.[0]?.message;
   const rawText = choice?.content || choice?.reasoning_content || choice?.reasoning || '';

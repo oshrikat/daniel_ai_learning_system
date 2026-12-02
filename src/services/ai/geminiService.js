@@ -150,7 +150,11 @@ async function callGeminiAPI(model, apiKey, prompt, options = {}) {
     res = await fetchWithTimeout({ contents: [{ parts }], generationConfig: fallbackConfig });
   }
 
-  if (!res.ok) throw new Error(`Gemini ${model} HTTP ${res.status}`);
+  if (!res.ok) {
+    const err = new Error(`Gemini ${model} HTTP ${res.status}`);
+    err.status = res.status;
+    throw err;
+  }
   const data = await res.json();
   const text = stripThinkTags(data?.candidates?.[0]?.content?.parts?.[0]?.text || '');
   if (!text) throw new Error(`Gemini ${model} returned empty content`);
