@@ -9,6 +9,7 @@ function createOrchestratorAbortError(message = 'הבקשה ל-AI בוטלה ע�
 
 const DEPRECATED_OPENROUTER_MODELS = new Set([
   'google/gemini-2.0-flash-001',
+  'google/gemini-2.0-flash-exp:free',
   'openai/gpt-3.5-turbo'
 ]);
 
@@ -322,13 +323,16 @@ async function invokeModelWithGatewayAndJsonGuard({
 
 /**
  * Validates that a Gemini model ID is current and not a retired/non-existent legacy alias.
- * Rejects empty values and IDs matching `/gemini-3\.[5678]|gemini-1\.0/i`.
+ * Explicitly allows `gemini-3.5-flash-lite` and rejects deprecated `gemini-2.5-*`,
+ * invalid `/gemini-3\.[5678]/i`, and legacy `gemini-1.0` IDs.
  * @param {string} id
  * @returns {boolean}
  */
 function isValidGeminiModelId(id) {
   const trimmed = String(id || '').trim();
   if (!trimmed) return false;
+  if (/^gemini-3\.5-flash-lite$/i.test(trimmed)) return true;
+  if (/^gemini-2\.5-/i.test(trimmed)) return false;
   return !/gemini-3\.[5678]|gemini-1\.0/i.test(trimmed);
 }
 
@@ -408,8 +412,8 @@ function buildOpenRouterCandidateModels({ cfg = {}, useVision = false } = {}) {
   const discoveredPaid = discovered.filter(m => !isFreeSlug(m));
 
   const curatedFree = useVision
-    ? ['openrouter/free', 'google/gemini-2.0-flash-exp:free']
-    : ['openrouter/free', 'meta-llama/llama-3.3-70b-instruct:free', 'google/gemini-2.0-flash-exp:free'];
+    ? ['openrouter/free']
+    : ['openrouter/free'];
 
   const cfgVerified = (cfg.verifiedOpenRouterModel && !DEPRECATED_OPENROUTER_MODELS.has(cfg.verifiedOpenRouterModel))
     ? cfg.verifiedOpenRouterModel
@@ -818,16 +822,16 @@ async function callMultiTierAI(prompt, options = {}) {
     const { lsModel, cfgModel, discoveredModels } = sanitizeAndReadVerifiedGeminiModel(cfg);
     const baseGemini = (typeof AIService !== 'undefined' && Array.isArray(AIService.geminiModels))
       ? AIService.geminiModels
-      : ['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-flash-lite-latest', 'gemini-flash-latest'];
+      : ['gemini-3.5-flash-lite', 'gemini-flash-latest', 'gemini-flash-lite-latest'];
     const remoteGemini = getRemoteModelOverrides('gemini');
     const geminiModelsToTry = [...new Set([
       ...remoteGemini,
       lsModel,
       cfgModel,
       ...discoveredModels,
-      ...(isVisionTask
-        ? ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-flash-latest', 'gemini-flash-lite-latest']
-        : ['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-flash-lite-latest', 'gemini-flash-latest']),
+      'gemini-3.5-flash-lite',
+      'gemini-flash-latest',
+      'gemini-flash-lite-latest',
       ...baseGemini
     ].filter(isValidGeminiModelId))];
 
@@ -1098,14 +1102,15 @@ async function callGroqPreferredAI(prompt, options = {}) {
     }
   }
 
-  // Tier 3: Gemini (`gemini-2.5-flash-lite` -> `gemini-2.5-flash`, purging legacy invalid models first)
+  // Tier 3: Gemini (`gemini-3.5-flash-lite` -> `gemini-flash-latest` -> `gemini-flash-lite-latest`, purging invalid models first)
   if ((geminiKey || gatewayUrl) && !authFailedProviders.has('Gemini')) {
     const { lsModel, cfgModel, discoveredModels } = sanitizeAndReadVerifiedGeminiModel(cfg);
     const remoteGemini = getRemoteModelOverrides('gemini');
     const geminiModelsToTry = [...new Set([
       ...remoteGemini,
-      'gemini-2.5-flash-lite',
-      'gemini-2.5-flash',
+      'gemini-3.5-flash-lite',
+      'gemini-flash-latest',
+      'gemini-flash-lite-latest',
       lsModel,
       cfgModel,
       ...discoveredModels
@@ -1182,10 +1187,9 @@ if (typeof window !== 'undefined') {
 
 const AIService = {
   geminiModels: [
-    'gemini-2.5-flash-lite',
-    'gemini-2.5-flash',
-    'gemini-flash-lite-latest',
-    'gemini-flash-latest'
+    'gemini-3.5-flash-lite',
+    'gemini-flash-latest',
+    'gemini-flash-lite-latest'
   ],
 
   groqModels: [
@@ -1199,8 +1203,6 @@ const AIService = {
 
   openrouterModels: [
     'openrouter/free',
-    'meta-llama/llama-3.3-70b-instruct:free',
-    'google/gemini-2.0-flash-exp:free',
     'openai/gpt-4o-mini'
   ],
 
@@ -2179,7 +2181,7 @@ ${cleanText ? `\nהטקסט שהוזן / חולץ מהחומר:\n"""\n${cleanTex
 
       // אם הועלו תמונות או דפי PDF סרוקים ויש מפתח Gemini, נריץ תחילה מול Gemini Multimodal
       if (images.length > 0 && geminiKey) {
-        const modelsToTry = (this.geminiModels || ['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-flash-latest'])
+        const modelsToTry = (this.geminiModels || ['gemini-3.5-flash-lite', 'gemini-flash-latest', 'gemini-flash-lite-latest'])
           .filter(isValidGeminiModelId);
         for (const model of modelsToTry) {
           try {

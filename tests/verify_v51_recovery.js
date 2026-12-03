@@ -504,7 +504,7 @@ async function runVerificationSuite() {
         }
       };
     });
-    await X.callGeminiAPI('gemini-2.5-flash-lite', 'MOCK_HEADER_ONLY_KEY', 'בדיקה');
+    await X.callGeminiAPI('gemini-3.5-flash-lite', 'MOCK_HEADER_ONLY_KEY', 'בדיקה');
     assert.strictEqual(capturedGeminiReq.url.includes('?key='), false);
     assert.strictEqual(capturedGeminiReq.options.headers['x-goog-api-key'], 'MOCK_HEADER_ONLY_KEY');
 
@@ -1069,9 +1069,12 @@ async function runVerificationSuite() {
   // [Gate 9 - v5.2 Resilience: 401 Early-Exit, Vision Guard, OpenRouter 402, DB Auth Pause, KeyVault & Track Tabs]
   // =========================================================================
   {
-    // (a) Legacy gemini-3.6-flash in localStorage is filtered out, purged, and never called
+    // (a) Legacy gemini-3.6-flash / deprecated gemini-2.5-* are filtered out while gemini-3.5-flash-lite is allowed
     assert.strictEqual(X.isValidGeminiModelId('gemini-3.6-flash'), false);
-    assert.strictEqual(X.isValidGeminiModelId('gemini-2.5-flash-lite'), true);
+    assert.strictEqual(X.isValidGeminiModelId('gemini-2.5-flash'), false);
+    assert.strictEqual(X.isValidGeminiModelId('gemini-2.5-flash-lite'), false);
+    assert.strictEqual(X.isValidGeminiModelId('gemini-3.5-flash-lite'), true);
+    assert.strictEqual(X.isValidGeminiModelId('gemini-flash-latest'), true);
     env.localStorageMock.clear();
     env.localStorageMock.setItem('verified_gemini_model', 'gemini-3.6-flash');
     X.appState.apiConfig = {
@@ -1079,7 +1082,7 @@ async function runVerificationSuite() {
       groqKey: '',
       openrouterKey: '',
       verifiedGeminiModel: 'gemini-3.6-flash',
-      verifiedGeminiModels: ['gemini-3.8-flash', 'gemini-2.5-flash-lite']
+      verifiedGeminiModels: ['gemini-3.8-flash', 'gemini-2.5-flash-lite', 'gemini-3.5-flash-lite']
     };
     const gemUrls = [];
     env.setFetchHandler(async (url) => {
@@ -1094,7 +1097,8 @@ async function runVerificationSuite() {
     });
     const gemOut = await X.callMultiTierAI('שלום', { inlineImages: [], preferVision: false });
     assert.strictEqual(gemOut, 'תשובה נקייה');
-    assert.strictEqual(gemUrls.some((u) => /gemini-3\.[5678]/i.test(u)), false, 'Legacy gemini-3.6-flash must NEVER be called');
+    assert.strictEqual(gemUrls.some((u) => /gemini-3\.[678]|gemini-2\.5-/i.test(u)), false, 'Invalid/deprecated Gemini models must NEVER be called');
+    assert.ok(gemUrls[0].includes('gemini-3.5-flash-lite'), `Expected primary Gemini model gemini-3.5-flash-lite, got ${gemUrls[0]}`);
     assert.notStrictEqual(env.localStorageMock.getItem('verified_gemini_model'), 'gemini-3.6-flash');
 
     // (b) HTTP 401 triggers immediate early-exit per provider tier after 1 request
@@ -1104,7 +1108,7 @@ async function runVerificationSuite() {
       groqKey: 'gsk_401',
       openrouterKey: 'MOCK_OR_401',
       verifiedOpenRouterModels: ['qwen/qwen-2.5:free'],
-      verifiedGeminiModels: ['gemini-2.5-flash', 'gemini-2.5-flash-lite']
+      verifiedGeminiModels: ['gemini-3.5-flash-lite', 'gemini-flash-latest']
     };
     const auth401Hits = { gemini: 0, groq: 0, openrouter: 0 };
     env.setFetchHandler(async (url) => {
@@ -1267,7 +1271,7 @@ async function runVerificationSuite() {
     ].map((m) => m[1]);
     assert.ok(localAssetRefs.length >= 26, 'All local stylesheets and scripts in index.html must be checked');
     for (const ref of localAssetRefs) {
-      assert.ok(ref.endsWith('?v=6.0'), `Local asset in index.html must use ?v=6.0 cache-busting, found: ${ref}`);
+      assert.ok(ref.endsWith('?v=6.1'), `Local asset in index.html must use ?v=6.1 cache-busting, found: ${ref}`);
     }
 
     results.push('[Gate 9 - v5.2 Resilience (401 Early-Exit, Vision Guard, 402 Retry, DB Pause, KeyVault & UI/Cache)] PASSED');
@@ -1391,7 +1395,7 @@ async function runVerificationSuite() {
         new Request('https://gw.example.com/api/ai', {
           method: 'POST',
           headers: { Origin: 'https://oshrikat.github.io', 'Content-Type': 'application/json' },
-          body: JSON.stringify({ provider: 'gemini', model: 'gemini-2.5-flash-lite', prompt: 'בדיקה' })
+          body: JSON.stringify({ provider: 'gemini', model: 'gemini-3.5-flash-lite', prompt: 'בדיקה' })
         }),
         workerEnv
       );
@@ -1467,16 +1471,31 @@ async function runVerificationSuite() {
     assert.strictEqual(errDup, false, 'Identical error within 15-min cooldown must be deduplicated');
     assert.strictEqual(env.toastLog.length, 0, 'OpsClient telemetry must be 100% silent with zero toasts');
 
-    // 10E: ops_control.json valid JSON & index.html ?v=6.0 + opsClient ordering
+    // 10E: ops_control.json valid JSON, index.html ?v=6.1, CHUNK_SIZE = 2 & dead OpenRouter model removed
     const opsControlParsed = JSON.parse(readRepoFile('ops_control.json'));
     assert.strictEqual(opsControlParsed.version, '6.0');
     assert.deepStrictEqual(opsControlParsed.remoteModels.groqText, ['openai/gpt-oss-120b', 'openai/gpt-oss-20b']);
     assert.deepStrictEqual(opsControlParsed.remoteModels.groqVision, ['qwen/qwen3.8-27b']);
+    assert.deepStrictEqual(opsControlParsed.remoteModels.gemini, [
+      'gemini-3.5-flash-lite',
+      'gemini-flash-latest',
+      'gemini-flash-lite-latest'
+    ]);
+    assert.deepStrictEqual(opsControlParsed.remoteModels.openrouter, ['openrouter/free', 'openai/gpt-4o-mini']);
+    assert.strictEqual(
+      X.AIService.openrouterModels.includes('google/gemini-2.0-flash-exp:free'),
+      false,
+      'Dead google/gemini-2.0-flash-exp:free must be removed from AIService.openrouterModels'
+    );
+    assert.ok(
+      /const\s+CHUNK_SIZE\s*=\s*2\s*;/.test(readRepoFile('src/controllers/studyHelpController.js')),
+      'extractLessonBeatBlueprint must use CHUNK_SIZE = 2'
+    );
 
     const indexHtmlSrcV6 = readRepoFile('index.html');
-    const opsScriptPos = indexHtmlSrcV6.indexOf('src="src/core/opsClient.js?v=6.0"');
-    const orchScriptPos = indexHtmlSrcV6.indexOf('src="src/services/ai/aiOrchestrator.js?v=6.0"');
-    assert.ok(opsScriptPos > 0 && orchScriptPos > opsScriptPos, 'index.html must load src/core/opsClient.js?v=6.0 before aiOrchestrator.js');
+    const opsScriptPos = indexHtmlSrcV6.indexOf('src="src/core/opsClient.js?v=6.1"');
+    const orchScriptPos = indexHtmlSrcV6.indexOf('src="src/services/ai/aiOrchestrator.js?v=6.1"');
+    assert.ok(opsScriptPos > 0 && orchScriptPos > opsScriptPos, 'index.html must load src/core/opsClient.js?v=6.1 before aiOrchestrator.js');
 
     results.push('[Gate 10 - v6.0 Active Groq Models, JSON Fallback, Cloud Gateway, OpsClient & Release] PASSED');
   }

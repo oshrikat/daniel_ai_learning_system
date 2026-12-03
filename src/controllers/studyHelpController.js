@@ -1341,12 +1341,11 @@ Return ONLY a valid JSON object matching this exact schema:
   };
 
   // Build list of chunks:
-  // - If pageImages.length > 3: chunks of 3 pages per AI call!
-  // - If 1..3 pageImages: single 1..3 page call.
+  // - If pageImages.length > 0: chunks of 2 pages per AI call (stays safely under Groq qwen/qwen3.8-27b 7,000 ITPM limit).
   // - If native PDF fallback or text-only: chunk large text (> 8500 chars) or single call.
   const chunks = [];
   if (pageImages.length > 0) {
-    const CHUNK_SIZE = 3;
+    const CHUNK_SIZE = 2;
     const totalPages = pageImages.length;
     for (let i = 0; i < totalPages; i += CHUNK_SIZE) {
       const slice = pageImages.slice(i, i + CHUNK_SIZE);
