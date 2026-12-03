@@ -1,3 +1,4 @@
+// @ts-nocheck
 /**
  * Cloudflare Worker — Adaptive Learning Gateway & Silent Notification Proxy (v6.0)
  * Secrets MUST be configured via Worker environment variables (`wrangler secret put`):
