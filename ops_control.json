@@ -1,11 +1,12 @@
 {
-  "version": "6.0",
+  "version": "6.2",
   "cloudGatewayUrl": "https://learning-gateway.oshri-kataribas.workers.dev",
   "remoteModels": {
-    "groqText": ["openai/gpt-oss-120b", "openai/gpt-oss-20b"],
+    "groqText": ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"],
     "groqVision": ["qwen/qwen3.8-27b"],
-    "gemini": ["gemini-3.5-flash-lite", "gemini-flash-latest", "gemini-flash-lite-latest"],
-    "openrouter": ["openrouter/free", "openai/gpt-4o-mini"]
+    "gemini": ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.5-flash", "gemini-flash-lite-latest"],
+    "openrouter": ["openrouter/free", "nvidia/nemotron-3-ultra-550b-a55b:free", "nvidia/nemotron-3.5-super-vl:free", "openai/gpt-4o-mini"],
+    "openrouterVision": ["nvidia/nemotron-3.5-super-vl:free", "openrouter/free", "openai/gpt-4o-mini"]
   },
   "announcements": []
 }

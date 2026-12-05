@@ -24,7 +24,8 @@ const RETIRED_GROQ_MODELS = new Set([
 
 const ACTIVE_GROQ_TEXT_MODELS = [
   'openai/gpt-oss-120b',
-  'openai/gpt-oss-20b'
+  'openai/gpt-oss-20b',
+  'qwen/qwen3.8-27b'
 ];
 
 const ACTIVE_GROQ_VISION_MODELS = [
@@ -54,11 +55,11 @@ function sanitizeAndFilterGroqModels(cfg) {
   } catch (_e) {}
 
   if (cfg && typeof cfg === 'object') {
-    if (cfg.verifiedGroqModel && (isRetiredGroqModelId(cfg.verifiedGroqModel) || GROQ_VISION_MODEL_RE.test(cfg.verifiedGroqModel))) {
+    if (cfg.verifiedGroqModel && isRetiredGroqModelId(cfg.verifiedGroqModel)) {
       cfg.verifiedGroqModel = '';
     }
     if (Array.isArray(cfg.verifiedGroqModels)) {
-      cfg.verifiedGroqModels = cfg.verifiedGroqModels.filter(m => !isRetiredGroqModelId(m) && !GROQ_VISION_MODEL_RE.test(m));
+      cfg.verifiedGroqModels = cfg.verifiedGroqModels.filter(m => !isRetiredGroqModelId(m));
     }
     if (cfg.verifiedGroqVisionModel && !isValidGroqVisionModelId(cfg.verifiedGroqVisionModel)) {
       cfg.verifiedGroqVisionModel = '';
@@ -70,11 +71,11 @@ function sanitizeAndFilterGroqModels(cfg) {
 
   if (typeof appState !== 'undefined' && appState?.apiConfig) {
     const ac = appState.apiConfig;
-    if (ac.verifiedGroqModel && (isRetiredGroqModelId(ac.verifiedGroqModel) || GROQ_VISION_MODEL_RE.test(ac.verifiedGroqModel))) {
+    if (ac.verifiedGroqModel && isRetiredGroqModelId(ac.verifiedGroqModel)) {
       ac.verifiedGroqModel = '';
     }
     if (Array.isArray(ac.verifiedGroqModels)) {
-      ac.verifiedGroqModels = ac.verifiedGroqModels.filter(m => !isRetiredGroqModelId(m) && !GROQ_VISION_MODEL_RE.test(m));
+      ac.verifiedGroqModels = ac.verifiedGroqModels.filter(m => !isRetiredGroqModelId(m));
     }
     if (ac.verifiedGroqVisionModel && !isValidGroqVisionModelId(ac.verifiedGroqVisionModel)) {
       ac.verifiedGroqVisionModel = '';
@@ -103,7 +104,7 @@ function buildValidGroqTextModels(cfg = {}) {
     ...ACTIVE_GROQ_TEXT_MODELS,
     cfg.verifiedGroqModel,
     ...discovered
-  ].filter(m => m && !isRetiredGroqModelId(m) && !GROQ_VISION_MODEL_RE.test(m)))];
+  ].filter(m => m && !isRetiredGroqModelId(m)))];
 }
 
 function buildValidGroqVisionModels(cfg = {}) {
@@ -322,24 +323,24 @@ async function invokeModelWithGatewayAndJsonGuard({
 }
 
 /**
- * Validates that a Gemini model ID is current and not a retired/non-existent legacy alias.
- * Explicitly allows `gemini-3.5-flash-lite` and rejects deprecated `gemini-2.5-*`,
- * invalid `/gemini-3\.[5678]/i`, and legacy `gemini-1.0` IDs.
+ * Validates that a Gemini model ID is current and not a retired/slow legacy alias.
+ * Allows verified v6.2 free models (`gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`,
+ * `gemini-3.5-flash`, `gemini-flash-lite-latest`, `gemini-3.6-flash`) while rejecting
+ * deprecated `gemini-2.5-*`, slow `gemini-3.7`/`gemini-3.8`, and legacy `gemini-1.0` IDs.
  * @param {string} id
  * @returns {boolean}
  */
 function isValidGeminiModelId(id) {
   const trimmed = String(id || '').trim();
   if (!trimmed) return false;
-  if (/^gemini-3\.5-flash-lite$/i.test(trimmed)) return true;
   if (/^gemini-2\.5-/i.test(trimmed)) return false;
-  return !/gemini-3\.[5678]|gemini-1\.0/i.test(trimmed);
+  return !/gemini-3\.[78]|gemini-1\.0/i.test(trimmed);
 }
 
 /**
  * Reads and sanitizes persisted Gemini model IDs before any Gemini request runs.
  * Immediately removes stale/invalid entries from `localStorage` (`verified_gemini_model`)
- * and `cfg`/`appState.apiConfig` so legacy models like `gemini-3.6-flash` are never called again.
+ * and `cfg`/`appState.apiConfig` so retired/slow models like `gemini-3.8-flash` or `gemini-2.5-*` are never called again.
  * @param {object} cfg
  * @returns {{ lsModel: string, cfgModel: string, discoveredModels: string[] }}
  */
@@ -412,8 +413,8 @@ function buildOpenRouterCandidateModels({ cfg = {}, useVision = false } = {}) {
   const discoveredPaid = discovered.filter(m => !isFreeSlug(m));
 
   const curatedFree = useVision
-    ? ['openrouter/free']
-    : ['openrouter/free'];
+    ? ['nvidia/nemotron-3.5-super-vl:free', 'openrouter/free']
+    : ['openrouter/free', 'nvidia/nemotron-3-ultra-550b-a55b:free', 'nvidia/nemotron-3.5-super-vl:free'];
 
   const cfgVerified = (cfg.verifiedOpenRouterModel && !DEPRECATED_OPENROUTER_MODELS.has(cfg.verifiedOpenRouterModel))
     ? cfg.verifiedOpenRouterModel
@@ -421,7 +422,7 @@ function buildOpenRouterCandidateModels({ cfg = {}, useVision = false } = {}) {
   const cfgVerifiedFree = cfgVerified && isFreeSlug(cfgVerified) ? [cfgVerified] : [];
   const cfgVerifiedPaid = cfgVerified && !isFreeSlug(cfgVerified) ? [cfgVerified] : [];
 
-  const remoteOpenRouter = getRemoteModelOverrides('openrouter')
+  const remoteOpenRouter = getRemoteModelOverrides(useVision ? 'openrouterVision' : 'openrouter')
     .filter(m => m && !DEPRECATED_OPENROUTER_MODELS.has(m));
 
   return [...new Set([
@@ -822,7 +823,7 @@ async function callMultiTierAI(prompt, options = {}) {
     const { lsModel, cfgModel, discoveredModels } = sanitizeAndReadVerifiedGeminiModel(cfg);
     const baseGemini = (typeof AIService !== 'undefined' && Array.isArray(AIService.geminiModels))
       ? AIService.geminiModels
-      : ['gemini-3.5-flash-lite', 'gemini-flash-latest', 'gemini-flash-lite-latest'];
+      : ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.5-flash', 'gemini-flash-lite-latest'];
     const remoteGemini = getRemoteModelOverrides('gemini');
     const geminiModelsToTry = [...new Set([
       ...remoteGemini,
@@ -830,7 +831,8 @@ async function callMultiTierAI(prompt, options = {}) {
       cfgModel,
       ...discoveredModels,
       'gemini-3.5-flash-lite',
-      'gemini-flash-latest',
+      'gemini-3.1-flash-lite',
+      'gemini-3.5-flash',
       'gemini-flash-lite-latest',
       ...baseGemini
     ].filter(isValidGeminiModelId))];
@@ -1102,14 +1104,15 @@ async function callGroqPreferredAI(prompt, options = {}) {
     }
   }
 
-  // Tier 3: Gemini (`gemini-3.5-flash-lite` -> `gemini-flash-latest` -> `gemini-flash-lite-latest`, purging invalid models first)
+  // Tier 3: Gemini (`gemini-3.5-flash-lite` -> `gemini-3.1-flash-lite` -> `gemini-3.5-flash` -> `gemini-flash-lite-latest`, purging invalid models first)
   if ((geminiKey || gatewayUrl) && !authFailedProviders.has('Gemini')) {
     const { lsModel, cfgModel, discoveredModels } = sanitizeAndReadVerifiedGeminiModel(cfg);
     const remoteGemini = getRemoteModelOverrides('gemini');
     const geminiModelsToTry = [...new Set([
       ...remoteGemini,
       'gemini-3.5-flash-lite',
-      'gemini-flash-latest',
+      'gemini-3.1-flash-lite',
+      'gemini-3.5-flash',
       'gemini-flash-lite-latest',
       lsModel,
       cfgModel,
@@ -1188,13 +1191,15 @@ if (typeof window !== 'undefined') {
 const AIService = {
   geminiModels: [
     'gemini-3.5-flash-lite',
-    'gemini-flash-latest',
+    'gemini-3.1-flash-lite',
+    'gemini-3.5-flash',
     'gemini-flash-lite-latest'
   ],
 
   groqModels: [
     'openai/gpt-oss-120b',
-    'openai/gpt-oss-20b'
+    'openai/gpt-oss-20b',
+    'qwen/qwen3.8-27b'
   ],
 
   groqVisionModels: [
@@ -1203,6 +1208,8 @@ const AIService = {
 
   openrouterModels: [
     'openrouter/free',
+    'nvidia/nemotron-3-ultra-550b-a55b:free',
+    'nvidia/nemotron-3.5-super-vl:free',
     'openai/gpt-4o-mini'
   ],
 
@@ -1229,7 +1236,7 @@ const AIService = {
             return outMod.includes('text');
           })
           .map(m => m.id)
-          .filter(id => id && !isRetiredGroqModelId(id) && !GROQ_VISION_MODEL_RE.test(id));
+          .filter(id => id && !isRetiredGroqModelId(id));
 
         rawItems.forEach(m => {
           const mid = String(m?.id || '').trim();
@@ -2181,7 +2188,7 @@ ${cleanText ? `\nהטקסט שהוזן / חולץ מהחומר:\n"""\n${cleanTex
 
       // אם הועלו תמונות או דפי PDF סרוקים ויש מפתח Gemini, נריץ תחילה מול Gemini Multimodal
       if (images.length > 0 && geminiKey) {
-        const modelsToTry = (this.geminiModels || ['gemini-3.5-flash-lite', 'gemini-flash-latest', 'gemini-flash-lite-latest'])
+        const modelsToTry = (this.geminiModels || ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.5-flash', 'gemini-flash-lite-latest'])
           .filter(isValidGeminiModelId);
         for (const model of modelsToTry) {
           try {

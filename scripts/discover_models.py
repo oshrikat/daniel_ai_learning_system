@@ -15,29 +15,27 @@ import urllib.request
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 PREFERRED_GROQ_TEXT = [
-    "llama-3.3-70b-versatile",
     "openai/gpt-oss-120b",
     "openai/gpt-oss-20b",
-    "qwen/qwen3-32b",
-    "llama-3.1-8b-instant",
+    "qwen/qwen3.8-27b",
 ]
 
 PREFERRED_GROQ_VISION = [
-    "meta-llama/llama-4-scout-17b-16e-instruct",
-    "meta-llama/llama-4-maverick-17b-128e-instruct",
+    "qwen/qwen3.8-27b",
 ]
 
 PREFERRED_OPENROUTER = [
+    "openrouter/free",
+    "nvidia/nemotron-3-ultra-550b-a55b:free",
+    "nvidia/nemotron-3.5-super-vl:free",
     "openai/gpt-4o-mini",
-    "google/gemini-2.0-flash-001",
-    "openai/gpt-3.5-turbo",
 ]
 
 PREFERRED_GEMINI = [
-    "gemini-2.5-flash-lite",
-    "gemini-2.5-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-3.5-flash",
     "gemini-flash-lite-latest",
-    "gemini-flash-latest",
 ]
 
 
@@ -142,14 +140,14 @@ def discover_groq_models(api_key):
         )
         items = data.get("data") or []
         exclude_text_re = re.compile(
-            r"(whisper|tts|orpheus|guard|safeguard|embed|allam-2-7b|qwen3\.8)",
+            r"(whisper|tts|orpheus|guard|safeguard|embed|allam-2-7b|llama-4-scout|llama-4-maverick)",
             re.IGNORECASE,
         )
         exclude_any_re = re.compile(
             r"(whisper|tts|orpheus|guard|safeguard|embed|allam-2-7b)",
             re.IGNORECASE,
         )
-        vision_re = re.compile(r"(llama-4-scout|llama-4-maverick|vision)", re.IGNORECASE)
+        vision_re = re.compile(r"(qwen3\.8|llama-4-scout|llama-4-maverick|vision)", re.IGNORECASE)
 
         text_candidates = []
         vision_candidates = []
@@ -163,9 +161,8 @@ def discover_groq_models(api_key):
             if "text" not in out_mod:
                 continue
             if "image" in in_mod or vision_re.search(mid):
-                if not re.search(r"qwen3\.8", mid, re.IGNORECASE):
-                    vision_candidates.append(mid)
-            if not exclude_text_re.search(mid) and not vision_re.search(mid):
+                vision_candidates.append(mid)
+            if not exclude_text_re.search(mid):
                 text_candidates.append(mid)
 
         ranked_text = [m for m in PREFERRED_GROQ_TEXT if m in text_candidates]
@@ -251,7 +248,7 @@ def discover_gemini_models(api_key):
             },
         )
         exclude_re = re.compile(
-            r"(embedding|vision-pro|aqa|tts|image|robotics|computer-use|transcribe|lyria|banana|argon|imagen|veo)",
+            r"(embedding|vision-pro|aqa|tts|image|robotics|computer-use|transcribe|lyria|banana|argon|imagen|veo|^gemini-2\.5-|gemini-3\.[78]|gemini-1\.0)",
             re.IGNORECASE,
         )
         live_ids = []
