@@ -891,12 +891,12 @@ function cleanLearnerVisibleTitle(rawTitle, fallbackTitle = '') {
 }
 
 /**
- * Strips internal mapping metadata and raw page-range dumps from learner-facing summaries.
- * @param {string} rawSummary
+ * Strips internal mapping metadata and raw page-range dumps from a summary fragment.
+ * @param {string} rawText
  * @returns {string}
  */
-function cleanLearnerVisibleSummary(rawSummary) {
-  return String(rawSummary || '')
+function stripSummaryMetadata(rawText) {
+  return String(rawText || '')
     .replace(/(?:\s*(?:\||•)\s*)?מיפוי\s+מלא[^|.!\n]*[.!]?/gi, '')
     .replace(/\(\s*(?:מתוך\s+|ב)?עמ(?:וד(?:ים)?|['׳])?\s*\d+(?:\s*(?:עד|[-–—,/])\s*\d+)*(?:\s*מתוך\s*\d+)?\s*\)/gi, '')
     .replace(/(?:מתוך\s+|ב)?עמ(?:וד(?:ים)?|['׳])?\s+\d+(?:\s*(?:עד|[-–—,/])\s*\d+)*(?:\s*מתוך\s*\d+)?\s*[:\-–—|•]?/gi, '')
@@ -904,6 +904,96 @@ function cleanLearnerVisibleSummary(rawSummary) {
     .replace(/^[\s\-–—:•|.,]+|[\s\-–—:•|]+$/g, '')
     .replace(/\s{2,}/g, ' ')
     .trim();
+}
+
+/**
+ * Truncates text cleanly at a word boundary so total length stays <= maxChars.
+ * @param {string} text
+ * @param {number} maxChars
+ * @returns {string}
+ */
+function truncateSummaryAtWordBoundary(text, maxChars) {
+  const clean = String(text || '').trim();
+  if (!clean || !maxChars || clean.length <= maxChars) return clean;
+  if (maxChars <= 1) return clean.slice(0, maxChars);
+  const limit = maxChars - 1;
+  let sliced = clean.slice(0, limit).trim();
+  const lastSpace = sliced.lastIndexOf(' ');
+  if (lastSpace > Math.floor(limit * 0.5)) {
+    sliced = sliced.slice(0, lastSpace).trim();
+  }
+  return sliced.replace(/[,:;.\-–—•|]+$/, '').trim() + '…';
+}
+
+/**
+ * Splits a raw summary on ' • ' or newlines, strips internal metadata, deduplicates,
+ * and returns up to `maxBullets` calm, scannable items each capped to `maxItemChars`.
+ * @param {string} rawSummary
+ * @param {{ maxBullets?: number, maxItemChars?: number }} [options]
+ * @returns {string[]}
+ */
+function extractSummaryBullets(rawSummary, { maxBullets = 3, maxItemChars = 120 } = {}) {
+  const pieces = String(rawSummary || '')
+    .split(/\s*(?:•|\r?\n)+\s*/)
+    .map(stripSummaryMetadata)
+    .filter(Boolean);
+
+  const candidates = [];
+  if (pieces.length === 1 && pieces[0].length > maxItemChars) {
+    const sentences = pieces[0]
+      .split(/(?<=[.!?])\s+/)
+      .map(stripSummaryMetadata)
+      .filter(Boolean);
+    candidates.push(...(sentences.length > 0 ? sentences : pieces));
+  } else {
+    candidates.push(...pieces);
+  }
+
+  const seen = new Set();
+  const bullets = [];
+  for (const item of candidates) {
+    const capped = truncateSummaryAtWordBoundary(item, maxItemChars);
+    const normKey = capped.toLowerCase().replace(/[\s.,!?״"'`\-–—]+/g, ' ').trim();
+    if (!capped || !normKey || seen.has(normKey)) continue;
+    seen.add(normKey);
+    bullets.push(capped);
+    if (bullets.length >= maxBullets) break;
+  }
+  return bullets;
+}
+
+/**
+ * Strips internal mapping metadata and condenses multi-chunk summaries into at most
+ * `maxSentences` short sentences / `maxChars` characters for compact learner cards.
+ * @param {string} rawSummary
+ * @param {{ maxChars?: number, maxSentences?: number }} [options]
+ * @returns {string}
+ */
+function cleanLearnerVisibleSummary(rawSummary, { maxChars = 170, maxSentences = 2 } = {}) {
+  const pieces = String(rawSummary || '')
+    .split(/\s*(?:•|\r?\n)+\s*/)
+    .map(stripSummaryMetadata)
+    .filter(Boolean);
+
+  if (pieces.length === 0) return '';
+
+  const seen = new Set();
+  const sentences = [];
+  for (const piece of pieces) {
+    const subParts = piece.split(/(?<=[.!?])\s+/).map(s => s.trim()).filter(Boolean);
+    for (const part of (subParts.length > 0 ? subParts : [piece])) {
+      const cleaned = stripSummaryMetadata(part);
+      const normKey = cleaned.toLowerCase().replace(/[\s.,!?״"'`\-–—]+/g, ' ').trim();
+      if (!cleaned || !normKey || seen.has(normKey)) continue;
+      seen.add(normKey);
+      sentences.push(cleaned);
+      if (sentences.length >= maxSentences) break;
+    }
+    if (sentences.length >= maxSentences) break;
+  }
+
+  const joined = sentences.join(' • ');
+  return truncateSummaryAtWordBoundary(joined, maxChars);
 }
 
 function sanitizeBlueprintLessonTitle(rawTitle, fallbackTitle = '') {
@@ -916,7 +1006,7 @@ function sanitizeBlueprintLessonTitle(rawTitle, fallbackTitle = '') {
 }
 
 function sanitizeBlueprintSummary(rawSummary) {
-  return cleanLearnerVisibleSummary(rawSummary);
+  return cleanLearnerVisibleSummary(rawSummary, { maxChars: 120, maxSentences: 1 });
 }
 
 function isSolvedExampleOutline(item) {
@@ -1620,7 +1710,7 @@ Return ONLY a valid JSON object matching this exact schema:
 
   const dateLabel = getTodayHebrewDateLabel();
   const cleanLessonTitle = sanitizeBlueprintLessonTitle(mergedTitle, sourceLabel || `שיעור יומי (${dateLabel})`);
-  const cleanSummaries = chunkSummaries.map(s => sanitizeBlueprintSummary(s)).filter(Boolean);
+  const cleanSummaries = extractSummaryBullets(chunkSummaries.join(' • '), { maxBullets: 3, maxItemChars: 120 });
 
   return {
     lesson_title: cleanLessonTitle || `שיעור יומי (${dateLabel})`,
@@ -3844,7 +3934,7 @@ function openStudyHelpUnit(unitId, options = {}) {
 
   const dateLabel = unit.createdAtLabel || unit.dateLabel || getTodayHebrewDateLabel();
   const displayTitle = cleanLearnerVisibleTitle(unit.lesson_title || unit.title, unit.sourceLabel || 'יחידת לימוד יומית') || 'יחידת לימוד יומית';
-  const displaySummary = cleanLearnerVisibleSummary(unit.pages_summary || unit.topic_summary || '')
+  const displaySummary = cleanLearnerVisibleSummary(unit.pages_summary || unit.topic_summary || '', { maxChars: 170 })
     || 'לימוד מונחה שקופית אחר שקופית מתוך עמודי השיעור שלך';
   const sourceFileDisplay = unit.sourceFileName || displayTitle || 'קובץ השיעור';
   const sourceLabel = unit.sourceFileName || cleanLearnerVisibleTitle(unit.sourceLabel || '') || displayTitle || 'קובץ השיעור';
@@ -3935,6 +4025,10 @@ function openStudyHelpUnit(unitId, options = {}) {
   // SLIDE TYPE 0: `PROMO_OVERVIEW_SLIDE`
   // ==========================================================================
   if (activeSlide.type === 'PROMO_OVERVIEW_SLIDE') {
+    const promoBullets = extractSummaryBullets(unit.pages_summary || unit.topic_summary || '', { maxBullets: 3, maxItemChars: 120 });
+    const safePromoBullets = promoBullets.length > 0
+      ? promoBullets
+      : ['ביחידה זו נלמד צעד אחר צעד את כל המושגים והדוגמאות מהספר, נאמת אותם בשיחה קצרה עם המורה הפרטי, ונפתור יחד את שיעורי הבית.'];
     blocksWrapper.innerHTML = `
       <div class="study-unit-player-container" dir="rtl">
         ${journeyBarHtml}
@@ -3947,9 +4041,9 @@ function openStudyHelpUnit(unitId, options = {}) {
           </div>
 
           <h2 class="study-promo-main-title">${displayTitle}</h2>
-          <p class="study-promo-summary-text">
-            ${formatCoachChatHtml(cleanLearnerVisibleSummary(unit.pages_summary || unit.topic_summary || '') || 'ביחידה זו נלמד צעד אחר צעד את כל המושגים והדוגמאות מהספר, נאמת אותם בשיחה קצרה עם המורה הפרטי, ונפתור יחד את שיעורי הבית.')}
-          </p>
+          <ul class="study-promo-summary-list" style="margin:0.75rem 0 1.15rem 0;padding-inline-start:1.35rem;display:flex;flex-direction:column;gap:0.45rem;color:var(--text-secondary);line-height:1.55;">
+            ${safePromoBullets.map(item => `<li>${formatCoachChatHtml(item)}</li>`).join('')}
+          </ul>
 
           <div class="study-promo-stats-grid">
             <div class="study-promo-stat-box">
@@ -6267,7 +6361,7 @@ function renderStudyHelpRoadmap(container) {
             const progressPct = isDone ? 100 : (totalQ > 0 ? Math.round((solvedQ / totalQ) * 100) : 0);
             const dateBadge = unit.createdAtLabel || unit.dateLabel || todayLabel;
             const cleanCardTitle = cleanLearnerVisibleTitle(unit.lesson_title || unit.title, unit.sourceLabel || `יחידת לימוד ${idx + 1}`) || `יחידת לימוד ${idx + 1}`;
-            const cleanCardSummary = cleanLearnerVisibleSummary(unit.pages_summary || unit.introText || unit.topic_summary || '')
+            const cleanCardSummary = cleanLearnerVisibleSummary(unit.pages_summary || unit.introText || unit.topic_summary || '', { maxChars: 170 })
               || 'לחץ כדי לפתוח את שלב פיצוח המושגים ופתרון השאלות מהספר.';
 
             return `

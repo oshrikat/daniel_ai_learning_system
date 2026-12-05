@@ -1016,12 +1016,30 @@ async function runVerificationSuite() {
     assert.ok(readRepoFile('src/state/store.js').includes("'DANIEL_AI_V3_CLEAN'"));
     assert.ok(readRepoFile('src/db/DatabaseManager.js').includes("'DANIEL_AI_DB_CONFIG_V1'"));
 
-    // Clean headers
+    // Clean headers & compact learner summaries (8-chunk wall-of-text shortening + PROMO_OVERVIEW_SLIDE <ul>)
     assert.strictEqual(
       X.cleanLearnerVisibleTitle('התהליך החשבונאי | מיפוי מלא של עמודים 29 עד 31'),
       'התהליך החשבונאי'
     );
     assert.ok(!X.cleanLearnerVisibleSummary('מיפוי מלא ללא שום השמטה. נלמד על חובה וזכות.').includes('מיפוי מלא'));
+    const eightChunkSummary = [
+      'מיפוי מלא עמודים 1-2: הכרת מאזן הפתיחה ומיון נכסים והתחייבויות בעסק קטן.',
+      'הבנת כללי הרישום הכפול בחובה ובזכות עם דוגמאות של רכישת ציוד והפקדות בנק.',
+      'עמוד 5-6: רישום חשבוניות מס ומע״מ עסקאות לעומת מע״מ תשומות.',
+      'ניתוח כרטסת לקוחות וספקים והתאמות דפי בנק חודשיים.',
+      'עריכת מאזן בוחן מתואם לבדיקת איזון יתרות.',
+      'הכנת דוח רווח והפסד בסיסי לזיהוי הכנסות והוצאות תפעוליות.',
+      'חישוב פחת שנתי על רכוש קבוע והשפעתו על הרווח הנקי.',
+      'תרגול שאלות חזרה מסכמות מתוך פרק התרגול המרכזי.'
+    ].join(' • ');
+    const compactedSummary = X.cleanLearnerVisibleSummary(eightChunkSummary, { maxChars: 170 });
+    assert.ok(compactedSummary.length > 0 && compactedSummary.length <= 170, `Compacted summary must be <= 170 chars, got ${compactedSummary.length}`);
+    assert.ok(!compactedSummary.includes('מיפוי מלא'), 'Internal mapping phrases must be stripped');
+    assert.ok(!compactedSummary.includes('תרגול שאלות חזרה'), 'Late chunks beyond first 2 sentences must be trimmed');
+    assert.ok(
+      readRepoFile('src/controllers/studyHelpController.js').includes('<ul class="study-promo-summary-list"'),
+      'PROMO_OVERVIEW_SLIDE must render a clean <ul> summary list'
+    );
 
     // Single-column 1fr & docked non-blurring split-view CSS
     const cssSrc = readRepoFile('styles/tutor-chat.css');
@@ -1269,13 +1287,17 @@ async function runVerificationSuite() {
     assert.ok(/overflow-x\s*:\s*visible\s*;/.test(trackNavMatch[1]), '#track-nav-container must use overflow-x: visible;');
 
     const indexHtmlSrc = readRepoFile('index.html');
+    assert.ok(
+      indexHtmlSrc.includes('<title>מאמן ה-AI האישי ללמידה מותאמת</title>'),
+      'index.html must use generalized <title>מאמן ה-AI האישי ללמידה מותאמת</title>'
+    );
     const localAssetRefs = [
       ...indexHtmlSrc.matchAll(/<link[^>]+rel="stylesheet"[^>]+href="((?:styles)\/[^"]+)"/g),
       ...indexHtmlSrc.matchAll(/<script[^>]+src="((?:data|src)\/[^"]+)"/g)
     ].map((m) => m[1]);
     assert.ok(localAssetRefs.length >= 26, 'All local stylesheets and scripts in index.html must be checked');
     for (const ref of localAssetRefs) {
-      assert.ok(ref.endsWith('?v=6.2'), `Local asset in index.html must use ?v=6.2 cache-busting, found: ${ref}`);
+      assert.ok(ref.endsWith('?v=6.3'), `Local asset in index.html must use ?v=6.3 cache-busting, found: ${ref}`);
     }
 
     results.push('[Gate 9 - v5.2 Resilience (401 Early-Exit, Vision Guard, 402 Retry, DB Pause, KeyVault & UI/Cache)] PASSED');
@@ -1521,9 +1543,9 @@ async function runVerificationSuite() {
     );
 
     const indexHtmlSrcV6 = readRepoFile('index.html');
-    const opsScriptPos = indexHtmlSrcV6.indexOf('src="src/core/opsClient.js?v=6.2"');
-    const orchScriptPos = indexHtmlSrcV6.indexOf('src="src/services/ai/aiOrchestrator.js?v=6.2"');
-    assert.ok(opsScriptPos > 0 && orchScriptPos > opsScriptPos, 'index.html must load src/core/opsClient.js?v=6.2 before aiOrchestrator.js');
+    const opsScriptPos = indexHtmlSrcV6.indexOf('src="src/core/opsClient.js?v=6.3"');
+    const orchScriptPos = indexHtmlSrcV6.indexOf('src="src/services/ai/aiOrchestrator.js?v=6.3"');
+    assert.ok(opsScriptPos > 0 && orchScriptPos > opsScriptPos, 'index.html must load src/core/opsClient.js?v=6.3 before aiOrchestrator.js');
 
     results.push('[Gate 10 - v6.0 Active Groq Models, JSON Fallback, Cloud Gateway, OpsClient & Release] PASSED');
   }
