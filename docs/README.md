@@ -2,11 +2,6 @@
 
 # מאמן ה-AI האישי ללמידה מותאמת (v6.3)
 
-[https://img.shields.io/badge/Version-v6.3-2563EB?style=for-the-badge]
-[https://img.shields.io/badge/Architecture-Zero--Secret_Cloud_Gateway-0F766E?style=for-the-badge]
-[https://img.shields.io/badge/Storage-Offline--First_IndexedDB_%2B_AES--256-7C3AED?style=for-the-badge]
-[https://img.shields.io/badge/Tests-10%2F10_Passing-16A34A?style=for-the-badge]
-[https://img.shields.io/badge/AI_Cost-100%25_Free_Tier-F59E0B?style=for-the-badge]
 
 **מערכת למידה אדפטיבית מבוססת בינה מלאכותית (RTL-First), שנבנתה כדי להפוך חומרי לימוד מורכבים, ספרים ומטלות — לחוויית למידה רגועה, מדורגת ואינטראקטיבית בקצב אישי.**
 
