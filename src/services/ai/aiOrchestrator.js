@@ -24,8 +24,7 @@ const RETIRED_GROQ_MODELS = new Set([
 
 const ACTIVE_GROQ_TEXT_MODELS = [
   'openai/gpt-oss-120b',
-  'openai/gpt-oss-20b',
-  'qwen/qwen3.8-27b'
+  'openai/gpt-oss-20b'
 ];
 
 const ACTIVE_GROQ_VISION_MODELS = [
@@ -104,7 +103,7 @@ function buildValidGroqTextModels(cfg = {}) {
     ...ACTIVE_GROQ_TEXT_MODELS,
     cfg.verifiedGroqModel,
     ...discovered
-  ].filter(m => m && !isRetiredGroqModelId(m)))];
+  ].filter(m => m && !isRetiredGroqModelId(m) && !GROQ_VISION_MODEL_RE.test(m)))];
 }
 
 function buildValidGroqVisionModels(cfg = {}) {
@@ -656,11 +655,12 @@ async function callMultiTierAI(prompt, options = {}) {
       ? options._initialAuthFailedProviders
       : []
   );
-  const attemptedProviders = new Set(
+  const initialAttemptedProviders = new Set(
     options._initialAttemptedProviders instanceof Set || Array.isArray(options._initialAttemptedProviders)
       ? options._initialAttemptedProviders
       : []
   );
+  const attemptedProviders = new Set(initialAttemptedProviders);
   if (!options._skipResetLastFailure) {
     setLastAiChainFailure(null);
   }
@@ -675,12 +675,13 @@ async function callMultiTierAI(prompt, options = {}) {
   const enrichedOptions = {
     ...options,
     temperature: typeof options.temperature === 'number' ? options.temperature : 0.2,
-    maxTokens: options.maxTokens || 8192,
+    maxTokens: options.jsonMode ? Math.max(Number(options.maxTokens) || 8192, 4096) : (options.maxTokens || 8192),
     jsonMode: Boolean(options.jsonMode),
     ...(hasImages ? { inlineImages: normalizedImages, images: normalizedImages } : {})
   };
 
   const tryGroqTier = async (forceTextOnly = false) => {
+    if (!forceTextOnly && !hasImages && initialAttemptedProviders.has('Groq')) return null;
     if ((!grokKey && !gatewayUrl) || authFailedProviders.has('Groq')) return null;
     const isGroq = grokKey ? grokKey.startsWith('gsk_') : true;
     const useVision = hasImages && !forceTextOnly;
@@ -768,6 +769,7 @@ async function callMultiTierAI(prompt, options = {}) {
   };
 
   const tryOpenRouterTier = async (forceTextOnly = false) => {
+    if (!forceTextOnly && !hasImages && initialAttemptedProviders.has('OpenRouter')) return null;
     if ((!orKey && !gatewayUrl) || authFailedProviders.has('OpenRouter')) return null;
     const useVision = hasImages && !forceTextOnly;
     const orModels = buildOpenRouterCandidateModels({ cfg, useVision });
@@ -819,6 +821,7 @@ async function callMultiTierAI(prompt, options = {}) {
   };
 
   const tryGeminiTier = async () => {
+    if (!hasImages && initialAttemptedProviders.has('Gemini')) return null;
     if ((!geminiKey && !gatewayUrl) || authFailedProviders.has('Gemini')) return null;
     const { lsModel, cfgModel, discoveredModels } = sanitizeAndReadVerifiedGeminiModel(cfg);
     const baseGemini = (typeof AIService !== 'undefined' && Array.isArray(AIService.geminiModels))
@@ -934,13 +937,17 @@ async function callMultiTierAI(prompt, options = {}) {
     errors: [...errors]
   });
   console.error('[callMultiTierAI] All AI providers failed:', errors);
+  const prioritizedErrors = [
+    ...errors.filter(msg => /HTTP\s*(?:401|403)\b/i.test(String(msg || ''))),
+    ...errors.filter(msg => !/HTTP\s*(?:401|403)\b/i.test(String(msg || '')))
+  ];
   const opsClient = (typeof window !== 'undefined' && window.OpsClient) || (typeof globalThis !== 'undefined' && globalThis.OpsClient) || null;
   if (opsClient && typeof opsClient.reportError === 'function') {
     opsClient.reportError('כשל בכל ספקי ה-AI במערכת', {
       allAuthFailed,
       authFailedProviders: authFailedList,
       attemptedProviders: Array.from(attemptedProviders),
-      errors: errors.slice(0, 6)
+      errors: prioritizedErrors.slice(0, 10)
     });
   }
   showToast(
@@ -1005,7 +1012,7 @@ async function callGroqPreferredAI(prompt, options = {}) {
   const fastOptions = {
     ...options,
     temperature: typeof options.temperature === 'number' ? options.temperature : 0.2,
-    maxTokens: options.maxTokens || 1500,
+    maxTokens: options.jsonMode ? Math.max(Number(options.maxTokens) || 0, 4096) : (options.maxTokens || 1500),
     timeoutMs: options.timeoutMs || 25000,
     jsonMode: Boolean(options.jsonMode)
   };
@@ -1198,8 +1205,7 @@ const AIService = {
 
   groqModels: [
     'openai/gpt-oss-120b',
-    'openai/gpt-oss-20b',
-    'qwen/qwen3.8-27b'
+    'openai/gpt-oss-20b'
   ],
 
   groqVisionModels: [
@@ -2520,6 +2526,13 @@ ${rules.join(' | ')}
     return examObj;
   }
 };
+
+if (typeof window !== 'undefined') {
+  window.AIService = AIService;
+}
+if (typeof globalThis !== 'undefined') {
+  globalThis.AIService = AIService;
+}
 
 
 

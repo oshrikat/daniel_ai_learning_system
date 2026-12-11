@@ -155,7 +155,7 @@ async function forwardGemini({ env, model, prompt, options = {} }) {
     return { ok: false, status: 503, error: 'Gemini provider key is not configured on gateway' };
   }
 
-  const activeModel = String(model || 'gemini-2.5-flash-lite').trim();
+  const activeModel = String(model || 'gemini-3.5-flash-lite').trim();
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(activeModel)}:generateContent`;
 
   const parts = [{ text: String(prompt || '') }];
@@ -248,7 +248,8 @@ async function forwardGroq({ env, model, prompt, options = {} }) {
   }
 
   const systemContent = String(options.systemInstruction || DEFAULT_HEBREW_SYSTEM_GUARD);
-  const requestedTokens = Number(options.maxTokens) || 1500;
+  const baseTokens = Number(options.maxTokens) || 1500;
+  const requestedTokens = options.jsonMode ? Math.max(baseTokens, 4096) : baseTokens;
   const maxTokens = hasVision ? Math.min(requestedTokens, 4096) : requestedTokens;
 
   const body = {
@@ -261,7 +262,7 @@ async function forwardGroq({ env, model, prompt, options = {} }) {
     max_tokens: maxTokens
   };
 
-  if (options.jsonMode) {
+  if (options.jsonMode && !/qwen3\.8|gpt-oss-20b/i.test(activeModel)) {
     body.response_format = { type: 'json_object' };
   }
 
@@ -284,7 +285,8 @@ async function forwardGroq({ env, model, prompt, options = {} }) {
   }
 
   const data = await res.json().catch(() => ({}));
-  const rawText = data?.choices?.[0]?.message?.content || '';
+  const msgObj = data?.choices?.[0]?.message || {};
+  const rawText = msgObj.content || msgObj.reasoning_content || msgObj.reasoning || '';
   const text = stripThinkTags(rawText);
   if (!text) {
     return { ok: false, status: 502, error: 'Groq returned empty content' };
@@ -314,13 +316,15 @@ async function forwardOpenRouter({ env, model, prompt, options = {}, origin = ''
   }
   messages.push({ role: 'user', content: userContent });
 
+  const baseTokens = Number(options.maxTokens) || 2048;
+  const maxTokens = options.jsonMode ? Math.max(baseTokens, 4096) : baseTokens;
   const body = {
     model: activeModel,
     messages,
     temperature: typeof options.temperature === 'number' ? options.temperature : 0.2,
-    max_tokens: Number(options.maxTokens) || 2048
+    max_tokens: maxTokens
   };
-  if (options.jsonMode) {
+  if (options.jsonMode && !/:free$|^openrouter\/free$/i.test(activeModel)) {
     body.response_format = { type: 'json_object' };
   }
 
@@ -345,7 +349,8 @@ async function forwardOpenRouter({ env, model, prompt, options = {}, origin = ''
   }
 
   const data = await res.json().catch(() => ({}));
-  const rawText = data?.choices?.[0]?.message?.content || '';
+  const msgObj = data?.choices?.[0]?.message || {};
+  const rawText = msgObj.content || msgObj.reasoning_content || msgObj.reasoning || '';
   const text = stripThinkTags(rawText);
   if (!text) {
     return { ok: false, status: 502, error: 'OpenRouter returned empty content' };
@@ -532,7 +537,7 @@ export default {
         {
           ok: true,
           service: 'adaptive-learning-gateway',
-          version: '6.0',
+          version: '6.4',
           providers: {
             gemini: Boolean(env.GEMINI_API_KEY),
             groq: Boolean(env.GROQ_API_KEY),

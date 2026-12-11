@@ -1297,7 +1297,7 @@ async function runVerificationSuite() {
     ].map((m) => m[1]);
     assert.ok(localAssetRefs.length >= 26, 'All local stylesheets and scripts in index.html must be checked');
     for (const ref of localAssetRefs) {
-      assert.ok(ref.endsWith('?v=6.3'), `Local asset in index.html must use ?v=6.3 cache-busting, found: ${ref}`);
+      assert.ok(ref.endsWith('?v=6.4'), `Local asset in index.html must use ?v=6.4 cache-busting, found: ${ref}`);
     }
 
     results.push('[Gate 9 - v5.2 Resilience (401 Early-Exit, Vision Guard, 402 Retry, DB Pause, KeyVault & UI/Cache)] PASSED');
@@ -1413,7 +1413,7 @@ async function runVerificationSuite() {
       assert.deepStrictEqual(await healthRes.json(), {
         ok: true,
         service: 'adaptive-learning-gateway',
-        version: '6.0',
+        version: '6.4',
         providers: { gemini: true, groq: true, openrouter: false, mail: true }
       });
 
@@ -1497,13 +1497,12 @@ async function runVerificationSuite() {
     assert.strictEqual(errDup, false, 'Identical error within 15-min cooldown must be deduplicated');
     assert.strictEqual(env.toastLog.length, 0, 'OpsClient telemetry must be 100% silent with zero toasts');
 
-    // 10E: ops_control.json v6.2 valid JSON, AIService defaults, discover_models.py qwen3.8 unblocked, index.html ?v=6.2 & CHUNK_SIZE = 2
+    // 10E: ops_control.json v6.4 valid JSON, AIService defaults, discover_models.py qwen3.8 unblocked, index.html ?v=6.4 & CHUNK_SIZE = 2
     const opsControlParsed = JSON.parse(readRepoFile('ops_control.json'));
-    assert.strictEqual(opsControlParsed.version, '6.2');
+    assert.strictEqual(opsControlParsed.version, '6.4');
     assert.deepStrictEqual(opsControlParsed.remoteModels.groqText, [
       'openai/gpt-oss-120b',
-      'openai/gpt-oss-20b',
-      'qwen/qwen3.8-27b'
+      'openai/gpt-oss-20b'
     ]);
     assert.deepStrictEqual(opsControlParsed.remoteModels.groqVision, ['qwen/qwen3.8-27b']);
     assert.deepStrictEqual(opsControlParsed.remoteModels.gemini, [
@@ -1543,21 +1542,209 @@ async function runVerificationSuite() {
     );
 
     const indexHtmlSrcV6 = readRepoFile('index.html');
-    const opsScriptPos = indexHtmlSrcV6.indexOf('src="src/core/opsClient.js?v=6.3"');
-    const orchScriptPos = indexHtmlSrcV6.indexOf('src="src/services/ai/aiOrchestrator.js?v=6.3"');
-    assert.ok(opsScriptPos > 0 && orchScriptPos > opsScriptPos, 'index.html must load src/core/opsClient.js?v=6.3 before aiOrchestrator.js');
+    const opsScriptPos = indexHtmlSrcV6.indexOf('src="src/core/opsClient.js?v=6.4"');
+    const orchScriptPos = indexHtmlSrcV6.indexOf('src="src/services/ai/aiOrchestrator.js?v=6.4"');
+    assert.ok(opsScriptPos > 0 && orchScriptPos > opsScriptPos, 'index.html must load src/core/opsClient.js?v=6.4 before aiOrchestrator.js');
 
     results.push('[Gate 10 - v6.0 Active Groq Models, JSON Fallback, Cloud Gateway, OpsClient & Release] PASSED');
   }
 
+  // =========================================================================
+  // [Gate 11 - v6.4 Drift Guard, jsonMode 4096 Floor, No-Duplicate Retry & View Telemetry]
+  // =========================================================================
+  {
+    const opsControl = JSON.parse(readRepoFile('ops_control.json'));
+    const opsClientSrc = readRepoFile('src/core/opsClient.js');
+    const orchSrc = readRepoFile('src/services/ai/aiOrchestrator.js');
+    const workerSrcV64 = readRepoFile('cloud/cloudflare_worker.js');
+
+    // 11A: Drift Guard - ops_control.json remoteModels.gemini IDs are NEVER blocked by opsClient.js LEGACY_GEMINI_RE or isValidGeminiModelId
+    const legacyMatch = opsClientSrc.match(/const\s+LEGACY_GEMINI_RE\s*=\s*(\/[^;]+\/[gimuy]*);/);
+    assert.ok(legacyMatch, 'LEGACY_GEMINI_RE must exist in src/core/opsClient.js');
+    const legacyRe = vm.runInNewContext(legacyMatch[1]);
+    for (const gModel of opsControl.remoteModels.gemini) {
+      assert.strictEqual(legacyRe.test(gModel), false, `opsClient.js LEGACY_GEMINI_RE must NOT block active model ${gModel}`);
+      assert.strictEqual(X.isValidGeminiModelId(gModel), true, `isValidGeminiModelId must allow active model ${gModel}`);
+    }
+
+    // Verify runtime OpsClient.loadOpsControl keeps ALL remoteModels.gemini (including gemini-3.5-*)
+    X.AIService.geminiModels = ['gemini-3.5-flash-lite'];
+    env.setFetchHandler(async (url) => {
+      if (url.startsWith('./ops_control.json?t=')) {
+        return { ok: true, status: 200, async json() { return opsControl; } };
+      }
+      return { ok: true, status: 200, async json() { return { ok: true }; } };
+    });
+    await X.OpsClient.loadOpsControl();
+    for (const gModel of opsControl.remoteModels.gemini) {
+      assert.ok(X.AIService.geminiModels.includes(gModel), `OpsClient merge must preserve ${gModel} in AIService.geminiModels`);
+    }
+
+    // 11B: qwen/qwen3.8-27b absent from remoteModels.groqText, ACTIVE_GROQ_TEXT_MODELS, and AIService.groqModels (stays in groqVision)
+    assert.strictEqual(opsControl.remoteModels.groqText.includes('qwen/qwen3.8-27b'), false, 'qwen/qwen3.8-27b must not be in remoteModels.groqText');
+    assert.strictEqual(X.AIService.groqModels.includes('qwen/qwen3.8-27b'), false, 'qwen/qwen3.8-27b must not be in AIService.groqModels');
+    const activeGroqTextMatch = orchSrc.match(/const\s+ACTIVE_GROQ_TEXT_MODELS\s*=\s*\[([^\]]*)\]/);
+    assert.ok(activeGroqTextMatch && !activeGroqTextMatch[1].includes('qwen/qwen3.8-27b'), 'qwen/qwen3.8-27b must not be in ACTIVE_GROQ_TEXT_MODELS');
+    assert.ok(opsControl.remoteModels.groqVision.includes('qwen/qwen3.8-27b'), 'qwen/qwen3.8-27b must remain in remoteModels.groqVision');
+
+    // Verify free-first ordering in ops_control.json openrouter lists
+    for (const listName of ['openrouter', 'openrouterVision']) {
+      const list = opsControl.remoteModels[listName];
+      const paidIdx = list.indexOf('openai/gpt-4o-mini');
+      assert.ok(paidIdx > 0, `${listName} must place free models ahead of openai/gpt-4o-mini`);
+      for (let i = 0; i < paidIdx; i++) {
+        assert.ok(/:free$|^openrouter\/free$/i.test(list[i]), `${listName}[${i}] before paid model must be free: ${list[i]}`);
+      }
+    }
+
+    // 11C: Worker v6.4 checks: forwardGemini default != gemini-2.5-flash-lite, 4096 jsonMode floor, response_format guards, OR reasoning fallback
+    assert.ok(workerSrcV64.includes("version: '6.4'"), 'cloud/cloudflare_worker.js must expose /health version 6.4');
+    assert.ok(!/function\s+forwardGemini[\s\S]{0,400}gemini-2\.5-flash-lite/.test(workerSrcV64), 'forwardGemini must NOT default to gemini-2.5-flash-lite');
+    assert.ok(/function\s+forwardGemini[\s\S]{0,400}gemini-3\.5-flash-lite/.test(workerSrcV64), 'forwardGemini must default to gemini-3.5-flash-lite');
+
+    const workerUri64 = 'data:text/javascript;base64,' + Buffer.from(workerSrcV64, 'utf8').toString('base64');
+    const { default: cfWorker64 } = await import(workerUri64);
+    const prevGlobalFetch64 = globalThis.fetch;
+    const workerOutBodies = [];
+    globalThis.fetch = async (url, init = {}) => {
+      const parsedBody = init.body ? JSON.parse(init.body) : {};
+      workerOutBodies.push({ url: String(url), body: parsedBody });
+      if (String(url).includes('openrouter.ai')) {
+        return new Response(
+          JSON.stringify({ choices: [{ message: { content: '', reasoning_content: '{"fromReasoning":true}' } }] }),
+          { status: 200 }
+        );
+      }
+      return new Response(JSON.stringify({ choices: [{ message: { content: '{"ok":true}' } }] }), { status: 200 });
+    };
+    try {
+      const wEnv = {
+        GEMINI_API_KEY: 'MOCK_GW_GEM64',
+        GROQ_API_KEY: 'gsk_gw_mock64',
+        OPENROUTER_API_KEY: 'sk-or-v1-mock64'
+      };
+      // Groq gpt-oss-20b in jsonMode -> max_tokens >= 4096, response_format omitted
+      await cfWorker64.fetch(
+        new Request('https://gw.example.com/api/ai', {
+          method: 'POST',
+          headers: { Origin: 'https://oshrikat.github.io', 'Content-Type': 'application/json' },
+          body: JSON.stringify({ provider: 'groq', model: 'openai/gpt-oss-20b', prompt: 'json', options: { jsonMode: true, maxTokens: 1500 } })
+        }),
+        wEnv
+      );
+      // Groq gpt-oss-120b in jsonMode -> max_tokens >= 4096, response_format INCLUDED
+      await cfWorker64.fetch(
+        new Request('https://gw.example.com/api/ai', {
+          method: 'POST',
+          headers: { Origin: 'https://oshrikat.github.io', 'Content-Type': 'application/json' },
+          body: JSON.stringify({ provider: 'groq', model: 'openai/gpt-oss-120b', prompt: 'json', options: { jsonMode: true, maxTokens: 1500 } })
+        }),
+        wEnv
+      );
+      // OpenRouter :free in jsonMode -> max_tokens >= 4096, response_format omitted, reasoning_content extracted
+      const orWorkerRes = await cfWorker64.fetch(
+        new Request('https://gw.example.com/api/ai', {
+          method: 'POST',
+          headers: { Origin: 'https://oshrikat.github.io', 'Content-Type': 'application/json' },
+          body: JSON.stringify({ provider: 'openrouter', model: 'openrouter/free', prompt: 'json', options: { jsonMode: true, maxTokens: 1200 } })
+        }),
+        wEnv
+      );
+      const orWorkerJson = await orWorkerRes.json();
+      assert.strictEqual(orWorkerJson.text, '{"fromReasoning":true}');
+      assert.strictEqual(workerOutBodies[0].body.max_tokens, 4096);
+      assert.strictEqual('response_format' in workerOutBodies[0].body, false, 'Worker forwardGroq must omit response_format for gpt-oss-20b');
+      assert.strictEqual(workerOutBodies[1].body.max_tokens, 4096);
+      assert.deepStrictEqual(workerOutBodies[1].body.response_format, { type: 'json_object' });
+      assert.strictEqual(workerOutBodies[2].body.max_tokens, 4096);
+      assert.strictEqual('response_format' in workerOutBodies[2].body, false, 'Worker forwardOpenRouter must omit response_format for openrouter/free');
+    } finally {
+      globalThis.fetch = prevGlobalFetch64;
+    }
+
+    // 11D: Client callGrokAPI + callGroqPreferredAI enforce 4096 floor in jsonMode & omit response_format on gpt-oss-20b
+    const clientGroqRequests = [];
+    env.setFetchHandler(async (_url, opts) => {
+      const parsed = JSON.parse(opts.body);
+      clientGroqRequests.push(parsed);
+      return { ok: true, status: 200, async json() { return { choices: [{ message: { content: '{"ok":true}' } }] }; } };
+    });
+    await X.callGrokAPI('gsk_client64', 'json', 'openai/gpt-oss-20b', { jsonMode: true, maxTokens: 1500 });
+    assert.strictEqual(clientGroqRequests[0].max_tokens, 4096);
+    assert.strictEqual('response_format' in clientGroqRequests[0], false, 'callGrokAPI must omit response_format for gpt-oss-20b');
+
+    // 11E: Prevent duplicate provider retries on callGroqPreferredAI -> callMultiTierAI fall-through + auth errors prioritized up to 10 in OpsClient.reportError
+    env.localStorageMock.clear();
+    vm.runInContext('delete window.__OPS_CONTROL__; delete globalThis.__OPS_CONTROL__;', env.sandbox);
+    X.appState.apiConfig = {
+      geminiKey: 'MOCK_GEM_DUP',
+      groqKey: 'gsk_dup_401',
+      openrouterKey: 'MOCK_OR_DUP',
+      verifiedOpenRouterModels: [],
+      verifiedGeminiModels: []
+    };
+    const modelAttemptCounts = new Map();
+    env.setFetchHandler(async (_url, opts) => {
+      let key = _url;
+      if (_url.includes('api.groq.com') || _url.includes('openrouter.ai')) {
+        const b = JSON.parse(opts.body);
+        key = `${_url}::${b.model}`;
+      }
+      modelAttemptCounts.set(key, (modelAttemptCounts.get(key) || 0) + 1);
+      if (_url.includes('generativelanguage.googleapis.com') || _url.includes('api.groq.com')) {
+        return { ok: false, status: 401, async json() { return {}; } };
+      }
+      return { ok: false, status: 404, async text() { return 'Not found'; }, async json() { return {}; } };
+    });
+    const prevReportError = X.OpsClient.reportError;
+    let capturedReportPayload = null;
+    X.OpsClient.reportError = async (title, details) => {
+      capturedReportPayload = { title, details };
+      return true;
+    };
+    const allFailOut = await X.callGroqPreferredAI('שאלה שנכשלת', { jsonMode: true });
+    X.OpsClient.reportError = prevReportError;
+    assert.strictEqual(allFailOut, '');
+    for (const [attemptKey, count] of modelAttemptCounts.entries()) {
+      assert.strictEqual(count, 1, `Duplicate retry detected for ${attemptKey}: ran ${count} times`);
+    }
+    assert.ok(capturedReportPayload && Array.isArray(capturedReportPayload.details.errors), 'OpsClient.reportError must be called when all providers fail');
+    assert.ok(capturedReportPayload.details.errors.length <= 10 && capturedReportPayload.details.errors.length >= 2);
+    assert.ok(/HTTP\s*401/.test(capturedReportPayload.details.errors[0]), `Auth error must be prioritized first in telemetry, got: ${capturedReportPayload.details.errors[0]}`);
+
+    // 11F: opsClient.js getActivePageContext captures .view-section.active
+    const prevQuerySelector = env.documentMock.querySelector;
+    env.documentMock.querySelector = (sel) => {
+      if (String(sel).includes('.view-section.active')) {
+        return { id: 'study-help-view' };
+      }
+      return null;
+    };
+    let capturedNotifyBody = null;
+    X.OpsClient._recentErrorTimestamps.clear();
+    env.navigatorObj.onLine = true;
+    vm.runInContext('window.__OPS_CONTROL__ = { cloudGatewayUrl: "https://gw.example.com" };', env.sandbox);
+    env.setFetchHandler(async (url, opts) => {
+      if (url.endsWith('/api/notify')) {
+        capturedNotifyBody = JSON.parse(opts.body);
+      }
+      return { ok: true, status: 200, async json() { return { ok: true }; } };
+    });
+    await X.OpsClient.reportAchievement('בדיקת מסך פעיל', { score: 100 });
+    env.documentMock.querySelector = prevQuerySelector;
+    assert.strictEqual(capturedNotifyBody.pageContext.view, 'study-help-view', 'opsClient getActivePageContext must capture active .view-section.active id');
+
+    results.push('[Gate 11 - v6.4 Drift Guard, jsonMode 4096 Floor, No-Duplicate Retry & View Telemetry] PASSED');
+  }
+
   console.log('================================================================');
-  console.log('v6.0 FULL SELF-HEALING AUDIT & E2E VERIFICATION SUITE');
+  console.log('v6.4 FULL SELF-HEALING AUDIT & E2E VERIFICATION SUITE');
   console.log('================================================================');
   for (const line of results) {
     console.log('✅ ' + line);
   }
   console.log('----------------------------------------------------------------');
-  console.log(`TOTAL: ${results.length}/10 AUDIT GATES PASSED (100%)`);
+  console.log(`TOTAL: ${results.length}/11 AUDIT GATES PASSED (100%)`);
   console.log('================================================================');
 }
 

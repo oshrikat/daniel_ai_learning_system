@@ -14,7 +14,7 @@
     'llama-3.3-70b-versatile',
     'llama-3.1-8b-instant'
   ]);
-  const LEGACY_GEMINI_RE = /gemini-3\.[5678]|gemini-1\.0/i;
+  const LEGACY_GEMINI_RE = /^gemini-2\.5-|gemini-3\.[78]|gemini-1\.0/i;
   const KEY_LEAK_REGEX = /(?:AIza[0-9A-Za-z_-]{10,}|gsk_[0-9A-Za-z_-]{10,}|ghp_[0-9A-Za-z_-]{10,}|github_pat_[0-9A-Za-z_]{10,}|sk-or-(?:v1-)?[0-9A-Za-z_-]{10,}|AIza|gsk_|ghp_|github_pat_|sk-or-)/g;
 
   function redactSecretsString(val) {
@@ -77,7 +77,7 @@
     try {
       const path = globalScope.location?.pathname || '';
       const activeTrack = globalScope.appState?.currentTrack || '';
-      const activeView = globalScope.document?.querySelector?.('.view.active')?.id || '';
+      const activeView = globalScope.document?.querySelector?.('.view-section.active, .view.active')?.id || '';
       return {
         path: String(path).slice(0, 120),
         track: String(activeTrack),

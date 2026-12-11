@@ -70,7 +70,9 @@ async function callGrokAPI(apiKey, prompt, explicitModel = '', options = {}) {
   ];
 
   const temperature = typeof options.temperature === 'number' ? options.temperature : 0.2;
-  const requestedTokens = Number(options.maxTokens) || 1500;
+  const requestedTokens = options.jsonMode
+    ? Math.max(Number(options.maxTokens) || 1500, 4096)
+    : (Number(options.maxTokens) || 1500);
   const maxTokens = hasVisionImages ? Math.min(requestedTokens, 4096) : requestedTokens;
 
   const timeoutMs = options.timeoutMs || 25000;
@@ -117,7 +119,7 @@ async function callGrokAPI(apiKey, prompt, explicitModel = '', options = {}) {
         messages,
         temperature,
         max_tokens: maxTokens,
-        ...(options.jsonMode && (!hasVisionImages || /qwen3\.8/i.test(model)) ? { response_format: { type: 'json_object' } } : {})
+        ...(options.jsonMode && !/qwen3\.8|gpt-oss-20b/i.test(model) ? { response_format: { type: 'json_object' } } : {})
       }),
       ...(controller ? { signal: controller.signal } : {})
     });
