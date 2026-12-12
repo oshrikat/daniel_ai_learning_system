@@ -52,32 +52,71 @@ function doPost(e) {
     return createJsonResponse_({ ok: false, error: 'Unauthorized' });
   }
 
-  var eventType = String(payload.type || '').trim().toLowerCase() === 'achievement' ? 'achievement' : 'error';
-  var cleanTitle = redactText_(payload.title || (eventType === 'achievement' ? 'הישג למידה חדש' : 'התראת מערכת')) || 'עדכון מערכת';
+  var rawType = String(payload.type || '').trim().toLowerCase();
+  var eventType = rawType === 'achievement'
+    ? 'achievement'
+    : (rawType === 'feedback' ? 'feedback' : 'error');
+
+  var defaultTitle = eventType === 'achievement'
+    ? 'הישג למידה חדש'
+    : (eventType === 'feedback' ? 'משוב חדש מהלומד' : 'התראת מערכת');
+  var cleanTitle = redactText_(payload.title || defaultTitle) || 'עדכון מערכת';
   var cleanTimestamp = redactText_(payload.timestamp || new Date().toISOString());
   var cleanContext = formatSectionValue_(payload.pageContext);
   var cleanDetails = formatSectionValue_(payload.details);
 
   var subject = eventType === 'achievement'
     ? '[LEARNING-SYS-ACHIEVEMENT] ' + cleanTitle
-    : '[LEARNING-SYS-ALERT] ' + cleanTitle;
+    : (eventType === 'feedback'
+      ? '[LEARNING-SYS-FEEDBACK] ' + cleanTitle
+      : '[LEARNING-SYS-ALERT] ' + cleanTitle);
 
-  var typeLabel = eventType === 'achievement' ? 'הישג למידה' : 'התראת מערכת / תקלה';
+  var typeLabel = eventType === 'achievement'
+    ? 'הישג למידה'
+    : (eventType === 'feedback' ? 'משוב / הערה ישירה מהלומד' : 'התראת מערכת / תקלה');
 
-  var body = [
+  var bodyLines = [
     'מערכת הלמידה האדפטיבית — עדכון אוטומטי',
     '========================================',
     '',
     'סוג דיווח: ' + typeLabel,
     'כותרת: ' + cleanTitle,
-    'זמן: ' + cleanTimestamp,
-    '',
-    'הקשר מסך:',
-    cleanContext,
-    '',
-    'פרטים:',
-    cleanDetails
-  ].join('\n');
+    'זמן: ' + cleanTimestamp
+  ];
+
+  if (eventType === 'feedback') {
+    var detailsObj = (payload.details && typeof payload.details === 'object') ? payload.details : {};
+    var ctxObj = (payload.pageContext && typeof payload.pageContext === 'object') ? payload.pageContext : {};
+    var fbCategory = redactText_(detailsObj.category || 'כללי') || 'כללי';
+    var fbMessage = redactText_(detailsObj.message || (typeof payload.details === 'string' ? payload.details : '')) || '-';
+    var fbTrack = redactText_(ctxObj.track || '-') || '-';
+    var fbView = redactText_(ctxObj.view || '-') || '-';
+    var fbUnitOrSlide = redactText_(ctxObj.unitTitle || ctxObj.slideLabel || detailsObj.unitTitle || '-') || '-';
+
+    bodyLines = bodyLines.concat([
+      'קטגוריית משוב: ' + fbCategory,
+      '',
+      'הודעת הלומד:',
+      fbMessage,
+      '',
+      'הקשר מסך אוטומטי:',
+      '- מסלול: ' + fbTrack,
+      '- תצוגה: ' + fbView,
+      '- יחידה / שקופית: ' + fbUnitOrSlide,
+      cleanContext
+    ]);
+  } else {
+    bodyLines = bodyLines.concat([
+      '',
+      'הקשר מסך:',
+      cleanContext,
+      '',
+      'פרטים:',
+      cleanDetails
+    ]);
+  }
+
+  var body = bodyLines.join('\n');
 
   try {
     MailApp.sendEmail(adminEmail, subject, body);

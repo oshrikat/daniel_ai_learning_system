@@ -291,6 +291,8 @@ function createAppSandbox() {
     'src/services/ai/groqService.js',
     'src/services/ai/openRouterService.js',
     'src/services/ai/aiOrchestrator.js',
+    'src/components/journalGridBlock.js',
+    'src/components/feedbackHub.js',
     'src/controllers/studyHelpController.js',
     'src/components/globalAiBubble.js'
   ];
@@ -333,7 +335,13 @@ function createAppSandbox() {
       prewarmNextPendingBeat,
       cleanLearnerVisibleTitle,
       cleanLearnerVisibleSummary,
-      GlobalAiAssistant
+      GlobalAiAssistant,
+      renderJournalGridBlock,
+      resolveJournalEventText,
+      buildCompactJournalFallback,
+      buildAnalogousThinkingHint,
+      evaluateJournalLocally,
+      FeedbackHub
     };
     `,
     sandbox
@@ -1297,7 +1305,7 @@ async function runVerificationSuite() {
     ].map((m) => m[1]);
     assert.ok(localAssetRefs.length >= 26, 'All local stylesheets and scripts in index.html must be checked');
     for (const ref of localAssetRefs) {
-      assert.ok(ref.endsWith('?v=6.4'), `Local asset in index.html must use ?v=6.4 cache-busting, found: ${ref}`);
+      assert.ok(ref.endsWith('?v=6.5'), `Local asset in index.html must use ?v=6.5 cache-busting, found: ${ref}`);
     }
 
     results.push('[Gate 9 - v5.2 Resilience (401 Early-Exit, Vision Guard, 402 Retry, DB Pause, KeyVault & UI/Cache)] PASSED');
@@ -1413,7 +1421,7 @@ async function runVerificationSuite() {
       assert.deepStrictEqual(await healthRes.json(), {
         ok: true,
         service: 'adaptive-learning-gateway',
-        version: '6.4',
+        version: '6.5',
         providers: { gemini: true, groq: true, openrouter: false, mail: true }
       });
 
@@ -1499,7 +1507,7 @@ async function runVerificationSuite() {
 
     // 10E: ops_control.json v6.4 valid JSON, AIService defaults, discover_models.py qwen3.8 unblocked, index.html ?v=6.4 & CHUNK_SIZE = 2
     const opsControlParsed = JSON.parse(readRepoFile('ops_control.json'));
-    assert.strictEqual(opsControlParsed.version, '6.4');
+    assert.strictEqual(opsControlParsed.version, '6.5');
     assert.deepStrictEqual(opsControlParsed.remoteModels.groqText, [
       'openai/gpt-oss-120b',
       'openai/gpt-oss-20b'
@@ -1542,9 +1550,9 @@ async function runVerificationSuite() {
     );
 
     const indexHtmlSrcV6 = readRepoFile('index.html');
-    const opsScriptPos = indexHtmlSrcV6.indexOf('src="src/core/opsClient.js?v=6.4"');
-    const orchScriptPos = indexHtmlSrcV6.indexOf('src="src/services/ai/aiOrchestrator.js?v=6.4"');
-    assert.ok(opsScriptPos > 0 && orchScriptPos > opsScriptPos, 'index.html must load src/core/opsClient.js?v=6.4 before aiOrchestrator.js');
+    const opsScriptPos = indexHtmlSrcV6.indexOf('src="src/core/opsClient.js?v=6.5"');
+    const orchScriptPos = indexHtmlSrcV6.indexOf('src="src/services/ai/aiOrchestrator.js?v=6.5"');
+    assert.ok(opsScriptPos > 0 && orchScriptPos > opsScriptPos, 'index.html must load src/core/opsClient.js?v=6.5 before aiOrchestrator.js');
 
     results.push('[Gate 10 - v6.0 Active Groq Models, JSON Fallback, Cloud Gateway, OpsClient & Release] PASSED');
   }
@@ -1597,8 +1605,8 @@ async function runVerificationSuite() {
       }
     }
 
-    // 11C: Worker v6.4 checks: forwardGemini default != gemini-2.5-flash-lite, 4096 jsonMode floor, response_format guards, OR reasoning fallback
-    assert.ok(workerSrcV64.includes("version: '6.4'"), 'cloud/cloudflare_worker.js must expose /health version 6.4');
+    // 11C: Worker v6.5 checks: forwardGemini default != gemini-2.5-flash-lite, 4096 jsonMode floor, response_format guards, OR reasoning fallback
+    assert.ok(workerSrcV64.includes("version: '6.5'"), 'cloud/cloudflare_worker.js must expose /health version 6.5');
     assert.ok(!/function\s+forwardGemini[\s\S]{0,400}gemini-2\.5-flash-lite/.test(workerSrcV64), 'forwardGemini must NOT default to gemini-2.5-flash-lite');
     assert.ok(/function\s+forwardGemini[\s\S]{0,400}gemini-3\.5-flash-lite/.test(workerSrcV64), 'forwardGemini must default to gemini-3.5-flash-lite');
 
@@ -1737,14 +1745,178 @@ async function runVerificationSuite() {
     results.push('[Gate 11 - v6.4 Drift Guard, jsonMode 4096 Floor, No-Duplicate Retry & View Telemetry] PASSED');
   }
 
+  // =========================================================================
+  // [Gate 12 - v6.5 Free-Text Journal Entry, Thinking Hint & 3-Point Learner Feedback Hub]
+  // =========================================================================
+  {
+    // 12A: journalGridBlock.js renders free-text event prompt, thinking hint button, compact fallback & no select table
+    const sampleJournalBlock = {
+      type: 'journal_grid',
+      instruction: 'העסק קנה מחשב ב-3,000 ₪ ושילם במזומן מהקופה.',
+      expected_rows: [
+        { account: 'ציוד ומחשבים', debit: 3000, credit: 0 },
+        { account: 'קופה', debit: 0, credit: 3000 }
+      ]
+    };
+    const journalHost = env.documentMock.createElement('div');
+    X.renderJournalGridBlock(journalHost, sampleJournalBlock);
+    assert.ok(journalHost.innerHTML.includes('להלן אירוע שהתקיים בעסק:'), 'journalGridBlock must render explicit Hebrew event header');
+    assert.ok(journalHost.innerHTML.includes('נדרש לרשום פקודת יומן לחובה ולזכות:'), 'journalGridBlock must render clear debit/credit prompt');
+    assert.ok(journalHost.innerHTML.includes('<textarea'), 'journalGridBlock must render free-text textarea');
+    assert.ok(journalHost.innerHTML.includes('💡 רמז לפיתוח חשיבה'), 'journalGridBlock must render thinking-first hint button');
+    assert.ok(journalHost.innerHTML.includes('בדוק פקודה ✨'), 'journalGridBlock must render AI check button');
+    assert.strictEqual(journalHost.innerHTML.includes('-- בחר חשבון (3 אפשרויות) --'), false, 'journalGridBlock must NOT render legacy dropdown options');
+    assert.strictEqual(journalHost.innerHTML.includes('<select'), false, 'journalGridBlock must NOT render <select> table');
+
+    const compactFallback = X.buildCompactJournalFallback(sampleJournalBlock);
+    assert.ok(compactFallback.includes('ציוד ומחשבים') && compactFallback.includes('קופה'), 'buildCompactJournalFallback must summarize expected accounts');
+    const thinkingHint = X.buildAnalogousThinkingHint(sampleJournalBlock);
+    assert.ok(thinkingHint && !thinkingHint.includes('3,000') && !thinkingHint.includes('3000') && !thinkingHint.includes('ציוד ומחשבים'), 'Analogous hint must not spoil exact accounts or amounts');
+    const resolvedGeneric = X.resolveJournalEventText({ instruction: 'ערוך פקודת יומן', title: 'רכישת מדפסת', expected_rows: [{ account: 'ציוד', debit: 800, credit: 0 }] });
+    assert.ok(resolvedGeneric !== 'ערוך פקודת יומן' && resolvedGeneric.includes('רכישת מדפסת'), 'resolveJournalEventText must replace generic instruction');
+    assert.strictEqual(X.evaluateJournalLocally('חובה ציוד ומחשבים 3000 זכות קופה 3000', sampleJournalBlock.expected_rows), true);
+    assert.strictEqual(X.evaluateJournalLocally('חובה הוצאות חשמל 500', sampleJournalBlock.expected_rows), false);
+
+    // 12B: Cloudflare Worker v6.5 accepts type === 'feedback' and exposes /health version '6.5'
+    const workerSrcV65 = readRepoFile('cloud/cloudflare_worker.js');
+    const workerUri65 = 'data:text/javascript;base64,' + Buffer.from(workerSrcV65, 'utf8').toString('base64');
+    const { default: cfWorker65 } = await import(workerUri65);
+    const prevFetch65 = globalThis.fetch;
+    let forwardedFeedbackPayload = null;
+    globalThis.fetch = async (_url, init = {}) => {
+      forwardedFeedbackPayload = init.body ? JSON.parse(init.body) : null;
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    };
+    try {
+      const workerEnv65 = {
+        EMAIL_WEBHOOK_URL: 'https://script.google.com/macros/s/mock/exec',
+        WEBHOOK_SECRET: 'mock-secret-65'
+      };
+      const health65 = await cfWorker65.fetch(
+        new Request('https://gw.example.com/health', { method: 'GET', headers: { Origin: 'https://oshrikat.github.io' } }),
+        workerEnv65
+      );
+      const health65Json = await health65.json();
+      assert.strictEqual(health65Json.version, '6.5', 'Worker /health version must be 6.5');
+
+      const fbRes = await cfWorker65.fetch(
+        new Request('https://gw.example.com/api/notify', {
+          method: 'POST',
+          headers: { Origin: 'https://oshrikat.github.io', 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            type: 'feedback',
+            title: 'משוב מהלומד (רעיון לשיפור)',
+            details: { category: 'רעיון לשיפור 💡', message: 'הייתי שמח לעוד דוגמה עם gsk_SecretLeak999' },
+            pageContext: { track: 'accounting', view: 'unit', unitTitle: 'יחידה 1' }
+          })
+        }),
+        workerEnv65
+      );
+      assert.strictEqual(fbRes.status, 200, 'Worker /api/notify must accept type === "feedback"');
+      assert.strictEqual(forwardedFeedbackPayload.type, 'feedback');
+      assert.strictEqual(forwardedFeedbackPayload.secret, 'mock-secret-65');
+      assert.ok(!JSON.stringify(forwardedFeedbackPayload).includes('gsk_SecretLeak999'));
+    } finally {
+      globalThis.fetch = prevFetch65;
+    }
+
+    // 12C: Google Apps Script handles [LEARNING-SYS-FEEDBACK]
+    const gasSrc = readRepoFile('cloud/google_apps_script_mail.gs');
+    const sentEmails = [];
+    const gasSandbox = {
+      PropertiesService: {
+        getScriptProperties() {
+          return {
+            getProperty(k) {
+              if (k === 'WEBHOOK_SECRET') return 'mock-secret-65';
+              if (k === 'ADMIN_EMAIL') return 'admin@example.com';
+              return '';
+            }
+          };
+        }
+      },
+      ContentService: {
+        MimeType: { JSON: 'application/json' },
+        createTextOutput(txt) {
+          return {
+            txt,
+            setMimeType() { return { txt }; }
+          };
+        }
+      },
+      MailApp: {
+        sendEmail(to, subject, body) {
+          sentEmails.push({ to, subject, body });
+        }
+      }
+    };
+    vm.createContext(gasSandbox);
+    vm.runInContext(gasSrc, gasSandbox, { filename: 'cloud/google_apps_script_mail.gs' });
+    const gasOut = gasSandbox.doPost({
+      postData: {
+        contents: JSON.stringify({
+          secret: 'mock-secret-65',
+          type: 'feedback',
+          title: 'משוב מהלומד (משהו לא היה מובן 🤔)',
+          timestamp: '2026-12-12T17:00:00Z',
+          pageContext: { track: 'accounting', view: 'unit', unitTitle: 'יסודות חובה וזכות' },
+          details: { category: 'משהו לא היה מובן 🤔', message: 'ההסבר על השיק היה קצת מהיר' }
+        })
+      }
+    });
+    assert.strictEqual(JSON.parse(gasOut.txt).ok, true);
+    assert.strictEqual(sentEmails.length, 1);
+    assert.ok(sentEmails[0].subject.startsWith('[LEARNING-SYS-FEEDBACK]'), 'GAS email subject must start with [LEARNING-SYS-FEEDBACK]');
+    assert.ok(sentEmails[0].body.includes('משוב / הערה ישירה מהלומד'), 'GAS email body must include Hebrew feedback label');
+    assert.ok(sentEmails[0].body.includes('יסודות חובה וזכות'), 'GAS email body must include unit title context');
+
+    // 12D: OpsClient.sendFeedback, index.html & FeedbackHub 3 touchpoints
+    assert.strictEqual(typeof X.OpsClient.sendFeedback, 'function', 'OpsClient.sendFeedback must be exposed');
+    const emptyFbRes = await X.OpsClient.sendFeedback({ category: 'רעיון לשיפור 💡', message: '   ' });
+    assert.strictEqual(emptyFbRes.ok, false, 'OpsClient.sendFeedback must reject empty messages');
+    const longFbRes = await X.OpsClient.sendFeedback({ category: 'רעיון לשיפור 💡', message: 'א'.repeat(1501) });
+    assert.strictEqual(longFbRes.ok, false, 'OpsClient.sendFeedback must enforce 1500 char limit');
+
+    env.navigatorObj.onLine = true;
+    vm.runInContext('window.__OPS_CONTROL__ = { cloudGatewayUrl: "https://gw.example.com" };', env.sandbox);
+    let capturedClientFb = null;
+    env.setFetchHandler(async (url, opts) => {
+      if (url.endsWith('/api/notify')) capturedClientFb = JSON.parse(opts.body);
+      return { ok: true, status: 200, async json() { return { ok: true }; } };
+    });
+    const okFbRes = await X.OpsClient.sendFeedback({
+      category: 'אהבתי מאוד ⭐',
+      message: 'התרגול של פקודות היומן ברור מאוד!',
+      contextExtra: { source: 'test_gate_12', unitTitle: 'יחידת יומן' }
+    });
+    assert.strictEqual(okFbRes.ok, true);
+    assert.strictEqual(capturedClientFb.type, 'feedback');
+    assert.strictEqual(capturedClientFb.details.category, 'אהבתי מאוד ⭐');
+
+    X.FeedbackHub.init();
+    const modalEl = env.documentMock.getElementById('learner-feedback-modal');
+    assert.ok(modalEl && modalEl.innerHTML.includes('💬 יש לך הערה, רעיון או משהו שלא היה מובן?'), 'FeedbackHub must create #learner-feedback-modal');
+    const inlineHost = env.documentMock.createElement('div');
+    const inlineCard = X.FeedbackHub.renderInlineFeedbackCard(inlineHost, 'סיום יחידה לדוגמה');
+    assert.ok(inlineCard && inlineCard.innerHTML.includes('איך היה? משהו לא היה מובן או יש רעיון לשיפור?'), 'FeedbackHub.renderInlineFeedbackCard must render inline feedback card');
+
+    const indexHtml65 = readRepoFile('index.html');
+    assert.ok(indexHtml65.includes('id="global-feedback-btn"'), 'index.html must include #global-feedback-btn');
+    assert.ok(indexHtml65.includes('src="src/components/feedbackHub.js?v=6.5"'), 'index.html must load src/components/feedbackHub.js?v=6.5');
+    const bubbleSrc65 = readRepoFile('src/components/globalAiBubble.js');
+    assert.ok(bubbleSrc65.includes('id="global-ai-feedback-btn"') && bubbleSrc65.includes('💬 שלח הערה על המסך הזה'), 'globalAiBubble.js must include feedback trigger button');
+
+    results.push('[Gate 12 - v6.5 Free-Text Journal Entry, Thinking Hint & 3-Point Learner Feedback Hub] PASSED');
+  }
+
   console.log('================================================================');
-  console.log('v6.4 FULL SELF-HEALING AUDIT & E2E VERIFICATION SUITE');
+  console.log('v6.5 FULL SELF-HEALING AUDIT & E2E VERIFICATION SUITE');
   console.log('================================================================');
   for (const line of results) {
     console.log('✅ ' + line);
   }
   console.log('----------------------------------------------------------------');
-  console.log(`TOTAL: ${results.length}/11 AUDIT GATES PASSED (100%)`);
+  console.log(`TOTAL: ${results.length}/12 AUDIT GATES PASSED (100%)`);
   console.log('================================================================');
 }
 

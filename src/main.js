@@ -54,5 +54,9 @@ document.addEventListener('DOMContentLoaded', () => {
     GlobalAiAssistant.init();
   }
 
+  if (typeof FeedbackHub !== 'undefined' && typeof FeedbackHub.init === 'function') {
+    FeedbackHub.init();
+  }
+
   showToast('שלום! 👋 המערכת נטענה בהצלחה ✨');
 });

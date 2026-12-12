@@ -6747,10 +6747,17 @@ function showExamReadyCelebrationModal(unit, examUnit) {
           <span>הישאר בטאב עזרה בלימודים</span>
         </button>
       </div>
+      <div id="study-celebration-feedback-slot"></div>
     </div>
   `;
 
   document.body.appendChild(modal);
+
+  const studyFbSlot = modal.querySelector('#study-celebration-feedback-slot');
+  const fbHub = (typeof FeedbackHub !== 'undefined' && FeedbackHub) || (typeof window !== 'undefined' && window.FeedbackHub) || null;
+  if (studyFbSlot && fbHub && typeof fbHub.renderInlineFeedbackCard === 'function') {
+    fbHub.renderInlineFeedbackCard(studyFbSlot, `סיום יחידת שיעור: ${cleanCelebrationTitle}`);
+  }
 
   const goBtn = modal.querySelector('#btn-go-to-accounting-exam-now');
   const stayBtn = modal.querySelector('#btn-stay-in-study-help');

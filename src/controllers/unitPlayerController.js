@@ -135,6 +135,7 @@ function renderUnitPlayer(unitId) {
             <button class="share-whatsapp-btn block-wa-share-btn" style="margin-top: 1rem;">
               <span>שלח עדכון ב-WhatsApp 📲</span>
             </button>
+            <div class="block-inline-feedback-slot"></div>
           </div>
         </div>
       `;
@@ -194,6 +195,12 @@ function renderUnitPlayer(unitId) {
       }
 
       blocksWrapper.appendChild(finishContainer);
+
+      const inlineFbSlot = finishContainer.querySelector('.block-inline-feedback-slot');
+      const fbHub = (typeof FeedbackHub !== 'undefined' && FeedbackHub) || (typeof window !== 'undefined' && window.FeedbackHub) || null;
+      if (inlineFbSlot && fbHub && typeof fbHub.renderInlineFeedbackCard === 'function') {
+        fbHub.renderInlineFeedbackCard(inlineFbSlot, `סיום יחידה: ${unit.title || ''}`);
+      }
     }
 
     return;
@@ -689,8 +696,14 @@ function finishCheckpointTest() {
             </button>
           </div>
         ` : ''}
+        <div id="checkpoint-inline-feedback-slot"></div>
       </div>
     `;
+    const cpFbSlot = document.getElementById('checkpoint-inline-feedback-slot');
+    const fbHub = (typeof FeedbackHub !== 'undefined' && FeedbackHub) || (typeof window !== 'undefined' && window.FeedbackHub) || null;
+    if (cpFbSlot && fbHub && typeof fbHub.renderInlineFeedbackCard === 'function') {
+      fbHub.renderInlineFeedbackCard(cpFbSlot, `סיום מבחן שלב: ${currentCheckpoint.title || ''}`);
+    }
   }
 
   if (footer) {
@@ -1177,8 +1190,14 @@ function renderAccountingExamResults(evaluation, questions, userAnswers, examTit
             `;
           }).join('')}
         </div>
+        <div id="acc-exam-inline-feedback-slot"></div>
       </div>
     `;
+    const examFbSlot = document.getElementById('acc-exam-inline-feedback-slot');
+    const fbHub = (typeof FeedbackHub !== 'undefined' && FeedbackHub) || (typeof window !== 'undefined' && window.FeedbackHub) || null;
+    if (examFbSlot && fbHub && typeof fbHub.renderInlineFeedbackCard === 'function') {
+      fbHub.renderInlineFeedbackCard(examFbSlot, `סיום מבחן מסכם: ${safeExamLabel}`);
+    }
   }
 
   if (footer) {

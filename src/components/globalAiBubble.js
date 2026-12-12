@@ -121,11 +121,18 @@ const GlobalAiAssistant = {
           <div id="global-ai-context-badge" class="global-ai-context-badge" role="status" aria-live="polite">
             📍 מחובר למסך הנוכחי: מסנכרן...
           </div>
-          <button
-            type="button"
-            id="global-ai-refresh-context-btn"
-            class="global-ai-refresh-btn"
-          >🔄 עדכן הקשר למסך הנוכחי</button>
+          <div style="display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap;">
+            <button
+              type="button"
+              id="global-ai-refresh-context-btn"
+              class="global-ai-refresh-btn"
+            >🔄 עדכן הקשר למסך הנוכחי</button>
+            <button
+              type="button"
+              id="global-ai-feedback-btn"
+              class="global-ai-feedback-btn"
+            >💬 שלח הערה על המסך הזה</button>
+          </div>
         </div>
 
         <div class="global-ai-body-wrap">
@@ -190,6 +197,7 @@ const GlobalAiAssistant = {
     const closeBtn = document.getElementById('global-ai-close-btn');
     const clearBtn = document.getElementById('global-ai-clear-chat-btn');
     const refreshBtn = document.getElementById('global-ai-refresh-context-btn');
+    const feedbackBtn = document.getElementById('global-ai-feedback-btn');
     const chipsWrap = document.getElementById('global-ai-quick-chips');
     const inputEl = document.getElementById('global-ai-input');
     const sendBtn = document.getElementById('global-ai-send-btn');
@@ -226,6 +234,23 @@ const GlobalAiAssistant = {
     if (refreshBtn) {
       refreshBtn.onclick = () => {
         this.syncActiveScreenContext({ manualRefresh: true });
+      };
+    }
+
+    if (feedbackBtn) {
+      feedbackBtn.onclick = () => {
+        const ctx = this.activeContext || this.collectActiveScreenContext();
+        const hub = typeof FeedbackHub !== 'undefined'
+          ? FeedbackHub
+          : (typeof window !== 'undefined' ? window.FeedbackHub : null);
+        if (hub && typeof hub.openModal === 'function') {
+          hub.openModal({
+            contextExtra: {
+              source: 'global_ai_drawer',
+              activeContext: ctx
+            }
+          });
+        }
       };
     }
 

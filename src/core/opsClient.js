@@ -76,12 +76,21 @@
   function getActivePageContext() {
     try {
       const path = globalScope.location?.pathname || '';
-      const activeTrack = globalScope.appState?.currentTrack || '';
+      const activeTrack = globalScope.appState?.activeTrackId || globalScope.appState?.currentTrack || '';
       const activeView = globalScope.document?.querySelector?.('.view-section.active, .view.active')?.id || '';
+      const aiCtx = globalScope.GlobalAiAssistant?.activeContext || null;
+      const domUnitEl = globalScope.document?.getElementById?.('unit-main-title')
+        || globalScope.document?.getElementById?.('unit-view-title')
+        || globalScope.document?.getElementById?.('checkpoint-view-header');
+      const domUnitTitle = domUnitEl ? String(domUnitEl.textContent || '').replace(/\s+/g, ' ').trim() : '';
+      const unitTitle = String(aiCtx?.unitTitle || domUnitTitle || '').slice(0, 160);
+      const slideLabel = String(aiCtx?.slideLabel || '').slice(0, 160);
       return {
         path: String(path).slice(0, 120),
         track: String(activeTrack),
-        view: String(activeView)
+        view: String(activeView),
+        unitTitle,
+        slideLabel
       };
     } catch (_e) {
       return {};
@@ -341,6 +350,78 @@
 
     async reportAchievement(title, details = {}) {
       return await this._postNotify('achievement', title, details);
+    },
+
+    async sendFeedback({ category = 'משהו לא היה מובן 🤔', message = '', contextExtra = null } = {}) {
+      try {
+        const cleanMessage = redactSecretsString(String(message || '').trim());
+        if (!cleanMessage) {
+          return { ok: false, error: 'אנא כתוב כמה מילים לפני השליחה.' };
+        }
+        if (cleanMessage.length > 1500) {
+          return { ok: false, error: 'ההודעה ארוכה מדי (עד 1,500 תווים).' };
+        }
+        if (!isOnlineNow()) {
+          return { ok: false, error: 'אין חיבור לאינטרנט כרגע — אפשר לנסות שוב כשהחיבור יחזור.' };
+        }
+        const gatewayUrl = this.getGatewayUrl();
+        if (!gatewayUrl || typeof globalScope.fetch !== 'function') {
+          return { ok: false, error: 'ערוץ השליחה לענן אינו זמין כרגע.' };
+        }
+
+        const cleanCategory = redactSecretsString(String(category || 'משוב כללי').trim()).slice(0, 80) || 'משוב כללי';
+        const baseContext = getActivePageContext();
+        const sanitizedExtra = contextExtra ? redactSecretsDeep(contextExtra) : null;
+        const pageContext = redactSecretsDeep({
+          ...baseContext,
+          unitTitle: (sanitizedExtra && typeof sanitizedExtra === 'object' && sanitizedExtra.activeContext?.unitTitle)
+            || (sanitizedExtra && typeof sanitizedExtra === 'object' && sanitizedExtra.unitTitle)
+            || baseContext.unitTitle
+            || '',
+          slideLabel: (sanitizedExtra && typeof sanitizedExtra === 'object' && sanitizedExtra.activeContext?.slideLabel)
+            || (sanitizedExtra && typeof sanitizedExtra === 'object' && sanitizedExtra.slideLabel)
+            || baseContext.slideLabel
+            || '',
+          extra: sanitizedExtra
+        });
+
+        const cleanTitle = redactSecretsString(`משוב מהלומד (${cleanCategory})`).slice(0, 180);
+        const payload = {
+          type: 'feedback',
+          title: cleanTitle,
+          details: redactSecretsDeep({
+            category: cleanCategory,
+            message: cleanMessage,
+            unitTitle: pageContext.unitTitle || '',
+            slideLabel: pageContext.slideLabel || '',
+            contextExtra: sanitizedExtra
+          }),
+          timestamp: new Date().toISOString(),
+          pageContext
+        };
+
+        const res = await globalScope.fetch(`${gatewayUrl}/api/notify`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+
+        if (!res || !res.ok) {
+          let serverErr = '';
+          try {
+            const errJson = res && typeof res.json === 'function' ? await res.json() : null;
+            serverErr = errJson?.error || '';
+          } catch (_e) {}
+          return {
+            ok: false,
+            error: serverErr ? redactSecretsString(serverErr) : 'לא הצלחנו לשלוח את המשוב כרגע. נסה שוב בעוד רגע.'
+          };
+        }
+
+        return { ok: true };
+      } catch (_err) {
+        return { ok: false, error: 'שגיאה זמנית בשליחת המשוב. אנא נסה שוב מאוחר יותר.' };
+      }
     },
 
     async reportError(title, details = {}) {

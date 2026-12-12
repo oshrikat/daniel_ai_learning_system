@@ -2185,3 +2185,218 @@ button {
   line-height: 1;
 }
 
+/* ==========================================================================
+   Learner Feedback Hub (v6.5 — Modal, Header Trigger & Inline Cards)
+   ========================================================================== */
+.feedback-header-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  padding: 0.5rem 1rem;
+  min-height: 44px;
+  border-radius: var(--radius-sm);
+  border: 1.5px solid #bae6fd;
+  background: #f0f9ff;
+  color: #0369a1;
+  font-family: var(--font-family);
+  font-size: 0.95rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all var(--transition-fast);
+}
+
+.feedback-header-btn:hover {
+  background: #e0f2fe;
+  border-color: #38bdf8;
+}
+
+.learner-feedback-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9920;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  background: rgba(15, 23, 42, 0.45);
+}
+
+.learner-feedback-overlay.open {
+  display: flex;
+}
+
+.learner-feedback-card {
+  width: 100%;
+  max-width: 520px;
+  background: #ffffff;
+  color: var(--text-primary);
+  border-radius: 16px;
+  padding: 1.4rem 1.5rem;
+  border: 1px solid var(--locked-border);
+  box-shadow: 0 20px 44px rgba(15, 23, 42, 0.18);
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+  text-align: right;
+}
+
+.learner-feedback-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.learner-feedback-title {
+  margin: 0;
+  font-size: 1.15rem;
+  font-weight: 800;
+  color: var(--text-primary);
+  line-height: 1.4;
+}
+
+.learner-feedback-close-btn {
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  color: #475569;
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  font-size: 1rem;
+  font-weight: 700;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.learner-feedback-close-btn:hover {
+  background: #e2e8f0;
+}
+
+.learner-feedback-subtitle {
+  margin: 0;
+  font-size: 0.94rem;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+
+.feedback-pills-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.feedback-pill-btn {
+  padding: 0.45rem 0.9rem;
+  border-radius: 999px;
+  border: 1.5px solid #cbd5e1;
+  background: #f8fafc;
+  color: #334155;
+  font-family: var(--font-family);
+  font-size: 0.9rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all var(--transition-fast);
+}
+
+.feedback-pill-btn:hover {
+  border-color: var(--primary);
+  background: #eff6ff;
+}
+
+.feedback-pill-btn.active {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #ffffff;
+}
+
+.learner-feedback-textarea,
+.inline-feedback-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  font-family: var(--font-family);
+  resize: vertical;
+}
+
+.learner-feedback-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+}
+
+.learner-feedback-status {
+  padding: 0.65rem 0.9rem;
+  border-radius: var(--radius-sm);
+  font-size: 0.92rem;
+  font-weight: 700;
+  line-height: 1.45;
+}
+
+.learner-feedback-status.success {
+  background: var(--success-light);
+  color: var(--success);
+  border: 1px solid var(--success-border);
+}
+
+.learner-feedback-status.warning {
+  background: var(--warning-light);
+  color: var(--warning);
+  border: 1px solid var(--warning-border);
+}
+
+.learner-feedback-status.error {
+  background: var(--danger-light);
+  color: var(--danger);
+  border: 1px solid var(--danger-border);
+}
+
+.inline-feedback-card {
+  margin-top: 1.25rem;
+  padding: 1rem 1.2rem;
+  border-radius: var(--radius-md);
+  background: #f8fafc;
+  border: 1.5px solid #cbd5e1;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  text-align: right;
+}
+
+.inline-feedback-title {
+  font-size: 1rem;
+  font-weight: 800;
+  color: var(--text-primary);
+}
+
+.inline-feedback-input-row {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  align-items: stretch;
+}
+
+.inline-feedback-send-btn {
+  align-self: flex-end;
+}
+
+.global-ai-feedback-btn {
+  padding: 0.32rem 0.68rem;
+  border-radius: 999px;
+  border: 1.5px solid #38bdf8;
+  background: #f0f9ff;
+  color: #0369a1;
+  font-family: inherit;
+  font-size: 0.78rem;
+  font-weight: 800;
+  cursor: pointer;
+  transition: all 0.18s ease;
+  white-space: nowrap;
+}
+
+.global-ai-feedback-btn:hover {
+  background: #e0f2fe;
+  border-color: #0284c7;
+}
+
+

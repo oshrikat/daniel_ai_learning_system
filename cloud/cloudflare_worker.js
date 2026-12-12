@@ -428,9 +428,9 @@ async function handleNotifyRoute(request, env, origin) {
   }
 
   const type = String(payload?.type || '').trim().toLowerCase();
-  if (type !== 'achievement' && type !== 'error') {
+  if (type !== 'achievement' && type !== 'error' && type !== 'feedback') {
     return jsonResponse(
-      { ok: false, status: 400, error: 'Notification type must be "achievement" or "error"' },
+      { ok: false, status: 400, error: 'Notification type must be "achievement", "error", or "feedback"' },
       400,
       origin
     );
@@ -537,7 +537,7 @@ export default {
         {
           ok: true,
           service: 'adaptive-learning-gateway',
-          version: '6.4',
+          version: '6.5',
           providers: {
             gemini: Boolean(env.GEMINI_API_KEY),
             groq: Boolean(env.GROQ_API_KEY),
