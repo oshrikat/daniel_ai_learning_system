@@ -1,5 +1,5 @@
 /**
- * Client-Side Operations Telemetry, Offline Banner & Remote Control Channel (v6.0)
+ * Client-Side Operations Telemetry, Offline Banner & Remote Control Channel (v6.6)
  * Exposes `window.OpsClient` without any hardcoded secrets or personal identifiers.
  */
 (function (globalScope) {
@@ -15,7 +15,21 @@
     'llama-3.1-8b-instant'
   ]);
   const LEGACY_GEMINI_RE = /^gemini-2\.5-|gemini-3\.[78]|gemini-1\.0/i;
-  const KEY_LEAK_REGEX = /(?:AIza[0-9A-Za-z_-]{10,}|gsk_[0-9A-Za-z_-]{10,}|ghp_[0-9A-Za-z_-]{10,}|github_pat_[0-9A-Za-z_]{10,}|sk-or-(?:v1-)?[0-9A-Za-z_-]{10,}|AIza|gsk_|ghp_|github_pat_|sk-or-)/g;
+  const KEY_LEAK_REGEX = /(?:[Bb]earer\s+[0-9A-Za-z._-]+|AIza[0-9A-Za-z_-]*|gsk_[0-9A-Za-z_-]*|ghp_[0-9A-Za-z_-]*|github_pat_[0-9A-Za-z_]*|sk-or-(?:v1-)?[0-9A-Za-z_-]*)/g;
+  const PLACEHOLDER_UNIT_TITLES = new Set([
+    'טוען יחידה...',
+    'טוען יחידה',
+    'טוען...',
+    'טוען',
+    'טוען שיעור...',
+    'טוען שיעור',
+    'טוען מבחן...',
+    'טוען מבחן',
+    'loading...',
+    'loading',
+    'loading unit...',
+    'loading unit'
+  ]);
 
   function redactSecretsString(val) {
     return String(val === null || val === undefined ? '' : val).replace(KEY_LEAK_REGEX, '[REDACTED]');
@@ -24,6 +38,13 @@
   function redactSecretsDeep(value, depth = 0) {
     if (depth > 6 || value === null || value === undefined) return value;
     if (typeof value === 'string') return redactSecretsString(value);
+    if (value instanceof Error) {
+      return {
+        name: redactSecretsString(value.name || 'Error'),
+        message: redactSecretsString(value.message || ''),
+        stack: redactSecretsString(String(value.stack || '').slice(0, 500))
+      };
+    }
     if (Array.isArray(value)) return value.map((item) => redactSecretsDeep(item, depth + 1));
     if (typeof value === 'object') {
       const clean = {};
@@ -37,6 +58,82 @@
       return clean;
     }
     return value;
+  }
+
+  function isPlaceholderUnitTitle(val) {
+    const normalized = String(val === null || val === undefined ? '' : val)
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!normalized) return true;
+    const lower = normalized.toLowerCase();
+    if (PLACEHOLDER_UNIT_TITLES.has(lower)) return true;
+    if (/^[.\-–—…\s]+$/.test(normalized)) return true;
+    if (/^(?:טוען(?:\s+(?:יחידה|שיעור|מבחן))?|loading(?:\s+unit)?)[.\s…]*$/i.test(normalized)) return true;
+    return false;
+  }
+
+  function sanitizeUnitTitle(raw) {
+    const normalized = String(raw === null || raw === undefined ? '' : raw)
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (isPlaceholderUnitTitle(normalized)) return '';
+    return redactSecretsString(normalized).slice(0, 160);
+  }
+
+  function isUnitOrCheckpointView(viewId) {
+    const normalized = String(viewId || '').trim().toLowerCase();
+    return normalized === 'view-unit'
+      || normalized === 'view-checkpoint'
+      || normalized === 'unit'
+      || normalized === 'checkpoint';
+  }
+
+  function logOpsError(contextLabel, meta = {}) {
+    try {
+      const logger = (globalScope.console && typeof globalScope.console.error === 'function')
+        ? globalScope.console
+        : (typeof console !== 'undefined' ? console : null);
+      if (!logger || typeof logger.error !== 'function') return;
+      const cleanLabel = redactSecretsString(String(contextLabel || 'error').trim());
+      const cleanMeta = redactSecretsDeep(meta);
+      logger.error(`[OpsClient] ${cleanLabel}`, cleanMeta);
+    } catch (_e) {}
+  }
+
+  async function readErrorResponseDetails(res) {
+    let serverError = '';
+    let responseSnippet = '';
+    if (!res) return { serverError, responseSnippet };
+
+    let rawText = '';
+    if (typeof res.text === 'function') {
+      try {
+        rawText = await res.text();
+      } catch (_e) {}
+    }
+    if (rawText) {
+      const trimmed = String(rawText).trim();
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (parsed && typeof parsed === 'object') {
+          serverError = parsed.error || parsed.message || '';
+        }
+      } catch (_e) {}
+      responseSnippet = redactSecretsString(trimmed).slice(0, 300);
+      serverError = serverError ? redactSecretsString(serverError).slice(0, 300) : '';
+      return { serverError, responseSnippet };
+    }
+
+    if (typeof res.json === 'function') {
+      try {
+        const errJson = await res.json();
+        if (errJson && typeof errJson === 'object') {
+          serverError = redactSecretsString(errJson.error || errJson.message || '').slice(0, 300);
+          responseSnippet = redactSecretsString(JSON.stringify(errJson)).slice(0, 300);
+        }
+      } catch (_e) {}
+    }
+    return { serverError, responseSnippet };
   }
 
   function normalizeGatewayUrl(raw) {
@@ -79,12 +176,35 @@
       const activeTrack = globalScope.appState?.activeTrackId || globalScope.appState?.currentTrack || '';
       const activeView = globalScope.document?.querySelector?.('.view-section.active, .view.active')?.id || '';
       const aiCtx = globalScope.GlobalAiAssistant?.activeContext || null;
-      const domUnitEl = globalScope.document?.getElementById?.('unit-main-title')
-        || globalScope.document?.getElementById?.('unit-view-title')
-        || globalScope.document?.getElementById?.('checkpoint-view-header');
-      const domUnitTitle = domUnitEl ? String(domUnitEl.textContent || '').replace(/\s+/g, ' ').trim() : '';
-      const unitTitle = String(aiCtx?.unitTitle || domUnitTitle || '').slice(0, 160);
-      const slideLabel = String(aiCtx?.slideLabel || '').slice(0, 160);
+
+      const inUnitOrCheckpoint = isUnitOrCheckpointView(activeView);
+      const aiCtxView = aiCtx?.currentView ? String(aiCtx.currentView) : '';
+      const canUseAiCtxUnit = Boolean(
+        aiCtx && (
+          (inUnitOrCheckpoint && (!aiCtxView || isUnitOrCheckpointView(aiCtxView)))
+          || (!activeView && isUnitOrCheckpointView(aiCtxView))
+        )
+      );
+
+      let domUnitTitle = '';
+      if (inUnitOrCheckpoint) {
+        const normalizedView = String(activeView || '').trim().toLowerCase();
+        const candidateIds = (normalizedView === 'view-checkpoint' || normalizedView === 'checkpoint')
+          ? ['checkpoint-view-header']
+          : ['unit-main-title', 'unit-view-title'];
+        for (const elId of candidateIds) {
+          const el = globalScope.document?.getElementById?.(elId);
+          const candidate = sanitizeUnitTitle(el ? el.textContent : '');
+          if (candidate) {
+            domUnitTitle = candidate;
+            break;
+          }
+        }
+      }
+
+      const aiUnitTitle = canUseAiCtxUnit ? sanitizeUnitTitle(aiCtx?.unitTitle) : '';
+      const unitTitle = aiUnitTitle || domUnitTitle || '';
+      const slideLabel = sanitizeUnitTitle(aiCtx?.slideLabel);
       return {
         path: String(path).slice(0, 120),
         track: String(activeTrack),
@@ -256,6 +376,10 @@
     _offlineMonitorInitialized: false,
     _recentErrorTimestamps: new Map(),
 
+    getActivePageContext() {
+      return getActivePageContext();
+    },
+
     getGatewayUrl() {
       const fromOps = globalScope.__OPS_CONTROL__?.cloudGatewayUrl || '';
       let fromStorage = '';
@@ -321,6 +445,9 @@
     },
 
     async _postNotify(type, title, details) {
+      let endpoint = '';
+      let pageContext = {};
+      let timestamp = new Date().toISOString();
       try {
         if (!isOnlineNow()) return false;
         const gatewayUrl = this.getGatewayUrl();
@@ -329,21 +456,48 @@
         const cleanTitle = redactSecretsString(String(title || '').trim()).slice(0, 180);
         if (!cleanTitle) return false;
 
+        endpoint = `${gatewayUrl}/api/notify`;
+        pageContext = getActivePageContext();
+        timestamp = new Date().toISOString();
+
         const payload = {
           type,
           title: cleanTitle,
           details: redactSecretsDeep(details ?? ''),
-          timestamp: new Date().toISOString(),
-          pageContext: getActivePageContext()
+          timestamp,
+          pageContext
         };
 
-        const res = await globalScope.fetch(`${gatewayUrl}/api/notify`, {
+        const res = await globalScope.fetch(endpoint, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload)
         });
-        return Boolean(res && res.ok);
-      } catch (_silentErr) {
+        if (!res || !res.ok) {
+          const { serverError, responseSnippet } = await readErrorResponseDetails(res);
+          logOpsError('_postNotify HTTP failure', {
+            type,
+            endpoint,
+            status: res ? res.status : null,
+            statusText: res?.statusText ? String(res.statusText) : '',
+            serverError,
+            responseSnippet,
+            pageContext,
+            timestamp
+          });
+          return false;
+        }
+        return true;
+      } catch (err) {
+        logOpsError('_postNotify exception', {
+          type,
+          endpoint,
+          name: err?.name || 'Error',
+          message: err?.message || String(err || ''),
+          stack: String(err?.stack || '').slice(0, 500),
+          pageContext,
+          timestamp
+        });
         return false;
       }
     },
@@ -353,6 +507,9 @@
     },
 
     async sendFeedback({ category = 'משהו לא היה מובן 🤔', message = '', contextExtra = null } = {}) {
+      let endpoint = '';
+      let pageContext = {};
+      let timestamp = new Date().toISOString();
       try {
         const cleanMessage = redactSecretsString(String(message || '').trim());
         if (!cleanMessage) {
@@ -372,54 +529,82 @@
         const cleanCategory = redactSecretsString(String(category || 'משוב כללי').trim()).slice(0, 80) || 'משוב כללי';
         const baseContext = getActivePageContext();
         const sanitizedExtra = contextExtra ? redactSecretsDeep(contextExtra) : null;
-        const pageContext = redactSecretsDeep({
+        if (sanitizedExtra && typeof sanitizedExtra === 'object') {
+          if ('unitTitle' in sanitizedExtra) {
+            sanitizedExtra.unitTitle = sanitizeUnitTitle(sanitizedExtra.unitTitle);
+          }
+          if (sanitizedExtra.activeContext && typeof sanitizedExtra.activeContext === 'object' && 'unitTitle' in sanitizedExtra.activeContext) {
+            sanitizedExtra.activeContext.unitTitle = sanitizeUnitTitle(sanitizedExtra.activeContext.unitTitle);
+          }
+        }
+        const resolvedUnitTitle = sanitizeUnitTitle(sanitizedExtra?.activeContext?.unitTitle)
+          || sanitizeUnitTitle(sanitizedExtra?.unitTitle)
+          || sanitizeUnitTitle(baseContext.unitTitle)
+          || '';
+        const resolvedSlideLabel = sanitizeUnitTitle(sanitizedExtra?.activeContext?.slideLabel)
+          || sanitizeUnitTitle(sanitizedExtra?.slideLabel)
+          || sanitizeUnitTitle(baseContext.slideLabel)
+          || '';
+
+        pageContext = redactSecretsDeep({
           ...baseContext,
-          unitTitle: (sanitizedExtra && typeof sanitizedExtra === 'object' && sanitizedExtra.activeContext?.unitTitle)
-            || (sanitizedExtra && typeof sanitizedExtra === 'object' && sanitizedExtra.unitTitle)
-            || baseContext.unitTitle
-            || '',
-          slideLabel: (sanitizedExtra && typeof sanitizedExtra === 'object' && sanitizedExtra.activeContext?.slideLabel)
-            || (sanitizedExtra && typeof sanitizedExtra === 'object' && sanitizedExtra.slideLabel)
-            || baseContext.slideLabel
-            || '',
+          unitTitle: resolvedUnitTitle,
+          slideLabel: resolvedSlideLabel,
           extra: sanitizedExtra
         });
 
         const cleanTitle = redactSecretsString(`משוב מהלומד (${cleanCategory})`).slice(0, 180);
+        endpoint = `${gatewayUrl}/api/notify`;
+        timestamp = new Date().toISOString();
         const payload = {
           type: 'feedback',
           title: cleanTitle,
           details: redactSecretsDeep({
             category: cleanCategory,
             message: cleanMessage,
-            unitTitle: pageContext.unitTitle || '',
-            slideLabel: pageContext.slideLabel || '',
+            unitTitle: resolvedUnitTitle,
+            slideLabel: resolvedSlideLabel,
             contextExtra: sanitizedExtra
           }),
-          timestamp: new Date().toISOString(),
+          timestamp,
           pageContext
         };
 
-        const res = await globalScope.fetch(`${gatewayUrl}/api/notify`, {
+        const res = await globalScope.fetch(endpoint, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload)
         });
 
         if (!res || !res.ok) {
-          let serverErr = '';
-          try {
-            const errJson = res && typeof res.json === 'function' ? await res.json() : null;
-            serverErr = errJson?.error || '';
-          } catch (_e) {}
+          const { serverError, responseSnippet } = await readErrorResponseDetails(res);
+          logOpsError('sendFeedback HTTP failure', {
+            type: 'feedback',
+            endpoint,
+            status: res ? res.status : null,
+            statusText: res?.statusText ? String(res.statusText) : '',
+            serverError,
+            responseSnippet,
+            pageContext,
+            timestamp
+          });
           return {
             ok: false,
-            error: serverErr ? redactSecretsString(serverErr) : 'לא הצלחנו לשלוח את המשוב כרגע. נסה שוב בעוד רגע.'
+            error: serverError || 'לא הצלחנו לשלוח את המשוב כרגע. נסה שוב בעוד רגע.'
           };
         }
 
         return { ok: true };
-      } catch (_err) {
+      } catch (err) {
+        logOpsError('sendFeedback exception', {
+          type: 'feedback',
+          endpoint,
+          name: err?.name || 'Error',
+          message: err?.message || String(err || ''),
+          stack: String(err?.stack || '').slice(0, 500),
+          pageContext,
+          timestamp
+        });
         return { ok: false, error: 'שגיאה זמנית בשליחת המשוב. אנא נסה שוב מאוחר יותר.' };
       }
     },

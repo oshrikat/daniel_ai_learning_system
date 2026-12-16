@@ -1305,7 +1305,7 @@ async function runVerificationSuite() {
     ].map((m) => m[1]);
     assert.ok(localAssetRefs.length >= 26, 'All local stylesheets and scripts in index.html must be checked');
     for (const ref of localAssetRefs) {
-      assert.ok(ref.endsWith('?v=6.5'), `Local asset in index.html must use ?v=6.5 cache-busting, found: ${ref}`);
+      assert.ok(ref.endsWith('?v=6.6'), `Local asset in index.html must use ?v=6.6 cache-busting, found: ${ref}`);
     }
 
     results.push('[Gate 9 - v5.2 Resilience (401 Early-Exit, Vision Guard, 402 Retry, DB Pause, KeyVault & UI/Cache)] PASSED');
@@ -1550,9 +1550,9 @@ async function runVerificationSuite() {
     );
 
     const indexHtmlSrcV6 = readRepoFile('index.html');
-    const opsScriptPos = indexHtmlSrcV6.indexOf('src="src/core/opsClient.js?v=6.5"');
-    const orchScriptPos = indexHtmlSrcV6.indexOf('src="src/services/ai/aiOrchestrator.js?v=6.5"');
-    assert.ok(opsScriptPos > 0 && orchScriptPos > opsScriptPos, 'index.html must load src/core/opsClient.js?v=6.5 before aiOrchestrator.js');
+    const opsScriptPos = indexHtmlSrcV6.indexOf('src="src/core/opsClient.js?v=6.6"');
+    const orchScriptPos = indexHtmlSrcV6.indexOf('src="src/services/ai/aiOrchestrator.js?v=6.6"');
+    assert.ok(opsScriptPos > 0 && orchScriptPos > opsScriptPos, 'index.html must load src/core/opsClient.js?v=6.6 before aiOrchestrator.js');
 
     results.push('[Gate 10 - v6.0 Active Groq Models, JSON Fallback, Cloud Gateway, OpsClient & Release] PASSED');
   }
@@ -1902,21 +1902,171 @@ async function runVerificationSuite() {
 
     const indexHtml65 = readRepoFile('index.html');
     assert.ok(indexHtml65.includes('id="global-feedback-btn"'), 'index.html must include #global-feedback-btn');
-    assert.ok(indexHtml65.includes('src="src/components/feedbackHub.js?v=6.5"'), 'index.html must load src/components/feedbackHub.js?v=6.5');
+    assert.ok(indexHtml65.includes('src="src/components/feedbackHub.js?v=6.6"'), 'index.html must load src/components/feedbackHub.js?v=6.6');
     const bubbleSrc65 = readRepoFile('src/components/globalAiBubble.js');
     assert.ok(bubbleSrc65.includes('id="global-ai-feedback-btn"') && bubbleSrc65.includes('💬 שלח הערה על המסך הזה'), 'globalAiBubble.js must include feedback trigger button');
 
     results.push('[Gate 12 - v6.5 Free-Text Journal Entry, Thinking Hint & 3-Point Learner Feedback Hub] PASSED');
   }
 
+  // =========================================================================
+  // [Gate 13 - v6.6 Pulse 1 OpsClient Context Cleanup & Redacted Error Diagnostics]
+  // =========================================================================
+  {
+    const prevQuerySelector = env.documentMock.querySelector;
+    const prevAiContext = X.GlobalAiAssistant.activeContext;
+    const prevConsoleError = env.sandbox.console.error;
+    const unitMainEl = env.documentMock.createElement('h2');
+    unitMainEl.setAttribute('id', 'unit-main-title');
+    const unitViewEl = env.documentMock.createElement('h2');
+    unitViewEl.setAttribute('id', 'unit-view-title');
+    const cpHeaderEl = env.documentMock.createElement('h2');
+    cpHeaderEl.setAttribute('id', 'checkpoint-view-header');
+
+    try {
+      let currentActiveViewId = 'view-roadmap';
+      env.documentMock.querySelector = (sel) => {
+        if (String(sel).includes('.view-section.active')) {
+          return { id: currentActiveViewId };
+        }
+        return null;
+      };
+
+      // 13A: On view-roadmap, hidden unit DOM placeholder AND stale non-roadmap aiContext must NOT leak into unitTitle
+      unitMainEl.textContent = 'טוען יחידה...';
+      unitViewEl.textContent = 'יחידה ישנה מוסתרת';
+      X.GlobalAiAssistant.activeContext = { currentView: 'unit', unitTitle: 'יחידה ישנה מהקשר' };
+      const roadmapCtx = X.OpsClient.getActivePageContext();
+      assert.strictEqual(roadmapCtx.view, 'view-roadmap');
+      assert.strictEqual(roadmapCtx.unitTitle, '', 'view-roadmap must return unitTitle: "" even when hidden unit DOM holds placeholder');
+
+      // On view-unit, placeholder DOM titles ("טוען יחידה...", "טוען...") are rejected cleanly
+      currentActiveViewId = 'view-unit';
+      X.GlobalAiAssistant.activeContext = { currentView: 'unit', unitTitle: 'טוען...' };
+      unitMainEl.textContent = 'טוען יחידה...';
+      unitViewEl.textContent = 'טוען...';
+      const loadingUnitCtx = X.OpsClient.getActivePageContext();
+      assert.strictEqual(loadingUnitCtx.view, 'view-unit');
+      assert.strictEqual(loadingUnitCtx.unitTitle, '', 'Placeholder titles must be rejected on view-unit');
+
+      // Real unit title on view-unit is returned cleanly
+      X.GlobalAiAssistant.activeContext = null;
+      unitMainEl.textContent = 'יסודות חובה וזכות בחשבונאות';
+      const realUnitCtx = X.OpsClient.getActivePageContext();
+      assert.strictEqual(realUnitCtx.unitTitle, 'יסודות חובה וזכות בחשבונאות');
+
+      // Checkpoint header on view-checkpoint is returned cleanly
+      currentActiveViewId = 'view-checkpoint';
+      cpHeaderEl.textContent = 'מבחן שלב 2';
+      const cpCtx = X.OpsClient.getActivePageContext();
+      assert.strictEqual(cpCtx.unitTitle, 'מבחן שלב 2');
+
+      // Placeholder filter inside sendFeedback() prevents placeholder leakage into pageContext/details
+      currentActiveViewId = 'view-roadmap';
+      unitMainEl.textContent = 'טוען יחידה...';
+      env.navigatorObj.onLine = true;
+      vm.runInContext('window.__OPS_CONTROL__ = { cloudGatewayUrl: "https://gw.example.com" };', env.sandbox);
+      let capturedCleanFb = null;
+      env.setFetchHandler(async (url, opts) => {
+        if (url.endsWith('/api/notify')) capturedCleanFb = JSON.parse(opts.body);
+        return { ok: true, status: 200, async text() { return '{"ok":true}'; }, async json() { return { ok: true }; } };
+      });
+      const fbPlaceholderRes = await X.OpsClient.sendFeedback({
+        category: 'רעיון לשיפור 💡',
+        message: 'הצעה לשיפור מפת הלמידה',
+        contextExtra: {
+          unitTitle: 'טוען יחידה...',
+          activeContext: { unitTitle: 'טוען...', slideLabel: 'טוען...' }
+        }
+      });
+      assert.strictEqual(fbPlaceholderRes.ok, true);
+      assert.strictEqual(capturedCleanFb.pageContext.unitTitle, '', 'sendFeedback must filter placeholder unitTitle in pageContext');
+      assert.strictEqual(capturedCleanFb.details.unitTitle, '', 'sendFeedback must filter placeholder unitTitle in details');
+
+      // 13B: console.error structured diagnostics & secret redaction on HTTP failure + catch exception
+      const consoleErrors = [];
+      env.sandbox.console.error = (...args) => {
+        consoleErrors.push(args);
+      };
+
+      const longBodyWithSecret = 'Upstream failed for AIzaSyFakeKey1234567890 and gsk_FakeSecretToken987654 ' + 'x'.repeat(400);
+      env.setFetchHandler(async () => ({
+        ok: false,
+        status: 502,
+        statusText: 'Bad Gateway',
+        async text() {
+          return JSON.stringify({ error: longBodyWithSecret });
+        }
+      }));
+
+      const fbFailRes = await X.OpsClient.sendFeedback({
+        category: 'משהו לא היה מובן 🤔',
+        message: 'שליחה עם שגיאת שרת'
+      });
+      assert.strictEqual(fbFailRes.ok, false);
+      assert.ok(consoleErrors.length >= 1, 'sendFeedback must log structured diagnostic via console.error on HTTP failure');
+      const fbErrMeta = consoleErrors[consoleErrors.length - 1][1];
+      assert.strictEqual(fbErrMeta.type, 'feedback');
+      assert.strictEqual(fbErrMeta.status, 502);
+      assert.strictEqual(fbErrMeta.statusText, 'Bad Gateway');
+      assert.ok(fbErrMeta.endpoint.endsWith('/api/notify'));
+      assert.ok(fbErrMeta.responseSnippet.length <= 300, 'responseSnippet must be capped at 300 chars');
+      assert.ok(fbErrMeta.serverError.length <= 300, 'serverError must be capped at 300 chars');
+      const serializedFbErr = JSON.stringify(consoleErrors[consoleErrors.length - 1]);
+      assert.strictEqual(serializedFbErr.includes('AIza'), false, 'AIza secret must be redacted from console.error output');
+      assert.strictEqual(serializedFbErr.includes('gsk_'), false, 'gsk_ secret must be redacted from console.error output');
+      assert.ok(serializedFbErr.includes('[REDACTED]'), 'Redacted marker must replace secret tokens');
+
+      // _postNotify HTTP failure + catch exception diagnostics
+      X.OpsClient._recentErrorTimestamps.clear();
+      env.setFetchHandler(async () => ({
+        ok: false,
+        status: 500,
+        statusText: 'Internal Error',
+        async text() {
+          return 'Fatal error with AIzaTestKey999999999 and gsk_LeakKey888888888';
+        }
+      }));
+      const notifyFailOk = await X.OpsClient.reportAchievement('בדיקת כשל טלמטריה', { token: 'gsk_ShouldBeRedacted' });
+      assert.strictEqual(notifyFailOk, false);
+      const notifyHttpMeta = consoleErrors[consoleErrors.length - 1][1];
+      assert.strictEqual(notifyHttpMeta.type, 'achievement');
+      assert.strictEqual(notifyHttpMeta.status, 500);
+      const serializedNotifyHttp = JSON.stringify(consoleErrors[consoleErrors.length - 1]);
+      assert.strictEqual(/AIza|gsk_/.test(serializedNotifyHttp), false, 'Secrets must be redacted in _postNotify HTTP error log');
+
+      // Thrown network exception in _postNotify
+      env.setFetchHandler(async () => {
+        throw new Error('Network failure using AIzaThrownKey111111111 and gsk_ThrownSecret222222222');
+      });
+      const notifyCatchOk = await X.OpsClient.reportAchievement('בדיקת חריגת רשת', {});
+      assert.strictEqual(notifyCatchOk, false);
+      const notifyCatchMeta = consoleErrors[consoleErrors.length - 1][1];
+      assert.strictEqual(notifyCatchMeta.type, 'achievement');
+      assert.strictEqual(notifyCatchMeta.name, 'Error');
+      assert.ok(notifyCatchMeta.endpoint.endsWith('/api/notify'));
+      const serializedNotifyCatch = JSON.stringify(consoleErrors[consoleErrors.length - 1]);
+      assert.strictEqual(/AIza|gsk_/.test(serializedNotifyCatch), false, 'Secrets must be redacted in _postNotify catch error log');
+    } finally {
+      env.documentMock.querySelector = prevQuerySelector;
+      X.GlobalAiAssistant.activeContext = prevAiContext;
+      env.sandbox.console.error = prevConsoleError;
+      unitMainEl.remove();
+      unitViewEl.remove();
+      cpHeaderEl.remove();
+    }
+
+    results.push('[Gate 13 - v6.6 Pulse 1 OpsClient Context Cleanup & Redacted Error Diagnostics] PASSED');
+  }
+
   console.log('================================================================');
-  console.log('v6.5 FULL SELF-HEALING AUDIT & E2E VERIFICATION SUITE');
+  console.log('v6.6 FULL SELF-HEALING AUDIT & E2E VERIFICATION SUITE');
   console.log('================================================================');
   for (const line of results) {
     console.log('✅ ' + line);
   }
   console.log('----------------------------------------------------------------');
-  console.log(`TOTAL: ${results.length}/12 AUDIT GATES PASSED (100%)`);
+  console.log(`TOTAL: ${results.length}/13 AUDIT GATES PASSED (100%)`);
   console.log('================================================================');
 }
 
