@@ -10,7 +10,8 @@ function createOrchestratorAbortError(message = 'הבקשה ל-AI בוטלה ע�
 const DEPRECATED_OPENROUTER_MODELS = new Set([
   'google/gemini-2.0-flash-001',
   'google/gemini-2.0-flash-exp:free',
-  'openai/gpt-3.5-turbo'
+  'openai/gpt-3.5-turbo',
+  'nvidia/nemotron-3-ultra-550b-a55b:free'
 ]);
 
 const GROQ_VISION_MODEL_RE = /qwen3\.8|qwen\/qwen3\.8-27b|vision/i;
@@ -288,6 +289,7 @@ async function invokeModelWithGatewayAndJsonGuard({
   localKey,
   directInvokeFn
 }) {
+  let gatewayFallbackErr = null;
   if (gatewayUrl) {
     try {
       const gwReply = await callCloudGatewayAI(gatewayUrl, {
@@ -306,6 +308,7 @@ async function invokeModelWithGatewayAndJsonGuard({
         !gwErr?.isJsonValidationError &&
         (Boolean(gwErr?.isGatewayTransient) || Number(gwErr?.status) >= 500);
       if (canFallbackToLocal) {
+        gatewayFallbackErr = gwErr;
         console.warn(`[AI Gateway Fallback] ${providerLabel} (${model}) gateway error (${gwErr.message}); falling back to local key.`);
       } else {
         throw gwErr;
@@ -317,7 +320,16 @@ async function invokeModelWithGatewayAndJsonGuard({
     throw new Error(`No local ${providerLabel} API key configured`);
   }
 
-  const directReply = await directInvokeFn(localKey, promptText, model, callOptions);
+  let directReply;
+  try {
+    directReply = await directInvokeFn(localKey, promptText, model, callOptions);
+  } catch (directErr) {
+    if (gatewayFallbackErr && isAuthFailureError(directErr)) {
+      console.warn(`[AI Gateway Fallback] Ignoring stale local ${providerLabel} key auth error (${directErr.message}) while Cloud Gateway is active.`);
+      throw gatewayFallbackErr;
+    }
+    throw directErr;
+  }
   return validateJsonModeReply(directReply, callOptions, providerLabel, model);
 }
 
@@ -413,7 +425,7 @@ function buildOpenRouterCandidateModels({ cfg = {}, useVision = false } = {}) {
 
   const curatedFree = useVision
     ? ['nvidia/nemotron-3.5-super-vl:free', 'openrouter/free']
-    : ['openrouter/free', 'nvidia/nemotron-3-ultra-550b-a55b:free', 'nvidia/nemotron-3.5-super-vl:free'];
+    : ['openrouter/free', 'nvidia/nemotron-3.5-super-vl:free'];
 
   const cfgVerified = (cfg.verifiedOpenRouterModel && !DEPRECATED_OPENROUTER_MODELS.has(cfg.verifiedOpenRouterModel))
     ? cfg.verifiedOpenRouterModel
@@ -1214,7 +1226,6 @@ const AIService = {
 
   openrouterModels: [
     'openrouter/free',
-    'nvidia/nemotron-3-ultra-550b-a55b:free',
     'nvidia/nemotron-3.5-super-vl:free',
     'openai/gpt-4o-mini'
   ],

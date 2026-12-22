@@ -1305,7 +1305,7 @@ async function runVerificationSuite() {
     ].map((m) => m[1]);
     assert.ok(localAssetRefs.length >= 26, 'All local stylesheets and scripts in index.html must be checked');
     for (const ref of localAssetRefs) {
-      assert.ok(ref.endsWith('?v=6.6'), `Local asset in index.html must use ?v=6.6 cache-busting, found: ${ref}`);
+      assert.ok(ref.endsWith('?v=6.6.1'), `Local asset in index.html must use ?v=6.6.1 cache-busting, found: ${ref}`);
     }
 
     results.push('[Gate 9 - v5.2 Resilience (401 Early-Exit, Vision Guard, 402 Retry, DB Pause, KeyVault & UI/Cache)] PASSED');
@@ -1505,9 +1505,9 @@ async function runVerificationSuite() {
     assert.strictEqual(errDup, false, 'Identical error within 15-min cooldown must be deduplicated');
     assert.strictEqual(env.toastLog.length, 0, 'OpsClient telemetry must be 100% silent with zero toasts');
 
-    // 10E: ops_control.json v6.4 valid JSON, AIService defaults, discover_models.py qwen3.8 unblocked, index.html ?v=6.4 & CHUNK_SIZE = 2
+    // 10E: ops_control.json v6.6.1 valid JSON, AIService defaults, discover_models.py qwen3.8 unblocked, index.html ?v=6.6.1 & CHUNK_SIZE = 2
     const opsControlParsed = JSON.parse(readRepoFile('ops_control.json'));
-    assert.strictEqual(opsControlParsed.version, '6.5');
+    assert.strictEqual(opsControlParsed.version, '6.6.1');
     assert.deepStrictEqual(opsControlParsed.remoteModels.groqText, [
       'openai/gpt-oss-120b',
       'openai/gpt-oss-20b'
@@ -1521,7 +1521,6 @@ async function runVerificationSuite() {
     ]);
     assert.deepStrictEqual(opsControlParsed.remoteModels.openrouter, [
       'openrouter/free',
-      'nvidia/nemotron-3-ultra-550b-a55b:free',
       'nvidia/nemotron-3.5-super-vl:free',
       'openai/gpt-4o-mini'
     ]);
@@ -1550,9 +1549,9 @@ async function runVerificationSuite() {
     );
 
     const indexHtmlSrcV6 = readRepoFile('index.html');
-    const opsScriptPos = indexHtmlSrcV6.indexOf('src="src/core/opsClient.js?v=6.6"');
-    const orchScriptPos = indexHtmlSrcV6.indexOf('src="src/services/ai/aiOrchestrator.js?v=6.6"');
-    assert.ok(opsScriptPos > 0 && orchScriptPos > opsScriptPos, 'index.html must load src/core/opsClient.js?v=6.6 before aiOrchestrator.js');
+    const opsScriptPos = indexHtmlSrcV6.indexOf('src="src/core/opsClient.js?v=6.6.1"');
+    const orchScriptPos = indexHtmlSrcV6.indexOf('src="src/services/ai/aiOrchestrator.js?v=6.6.1"');
+    assert.ok(opsScriptPos > 0 && orchScriptPos > opsScriptPos, 'index.html must load src/core/opsClient.js?v=6.6.1 before aiOrchestrator.js');
 
     results.push('[Gate 10 - v6.0 Active Groq Models, JSON Fallback, Cloud Gateway, OpsClient & Release] PASSED');
   }
@@ -1902,7 +1901,7 @@ async function runVerificationSuite() {
 
     const indexHtml65 = readRepoFile('index.html');
     assert.ok(indexHtml65.includes('id="global-feedback-btn"'), 'index.html must include #global-feedback-btn');
-    assert.ok(indexHtml65.includes('src="src/components/feedbackHub.js?v=6.6"'), 'index.html must load src/components/feedbackHub.js?v=6.6');
+    assert.ok(indexHtml65.includes('src="src/components/feedbackHub.js?v=6.6.1"'), 'index.html must load src/components/feedbackHub.js?v=6.6.1');
     const bubbleSrc65 = readRepoFile('src/components/globalAiBubble.js');
     assert.ok(bubbleSrc65.includes('id="global-ai-feedback-btn"') && bubbleSrc65.includes('💬 שלח הערה על המסך הזה'), 'globalAiBubble.js must include feedback trigger button');
 
@@ -2059,14 +2058,139 @@ async function runVerificationSuite() {
     results.push('[Gate 13 - v6.6 Pulse 1 OpsClient Context Cleanup & Redacted Error Diagnostics] PASSED');
   }
 
+  // =========================================================================
+  // [Gate 14 - v6.6.1 Cloud Gateway Stale-Local-Key 401 Trap Fix & Broken Model Removal]
+  // =========================================================================
+  {
+    const prevOpsControl = env.sandbox.__OPS_CONTROL__;
+    const prevConsoleWarn = env.sandbox.console.warn;
+    const prevApiConfig = { ...(X.appState.apiConfig || {}) };
+    const prevStoredGeminiKey = env.localStorageMock.getItem('gemini_api_key');
+    const prevStoredVerifiedGemini = env.localStorageMock.getItem('verified_gemini_model');
+
+    try {
+      // 14A: Gateway 503 on gemini-3.5-flash-lite + stale local key 401 must NOT abort Gemini tier;
+      // orchestrator must continue through Cloud Gateway and succeed on gemini-3.1-flash-lite.
+      const warnMessages = [];
+      env.sandbox.console.warn = (...args) => {
+        warnMessages.push(args.map((a) => String(a)).join(' '));
+      };
+      env.localStorageMock.removeItem('verified_gemini_model');
+      env.localStorageMock.setItem('gemini_api_key', 'MOCK_STALE_LOCAL_GEM_401');
+      X.appState.apiConfig = {
+        geminiKey: 'MOCK_STALE_LOCAL_GEM_401',
+        groqKey: '',
+        openrouterKey: '',
+        verifiedGeminiModel: '',
+        verifiedGeminiModels: []
+      };
+      vm.runInContext(
+        'window.__OPS_CONTROL__ = { cloudGatewayUrl: "https://gw.example.com", remoteModels: { gemini: ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.5-flash"] } };',
+        env.sandbox
+      );
+
+      const callSeq = [];
+      env.setFetchHandler(async (url, opts = {}) => {
+        if (url === 'https://gw.example.com/api/ai') {
+          const body = JSON.parse(opts.body || '{}');
+          callSeq.push(`gateway:${body.provider}:${body.model}`);
+          if (body.provider === 'gemini' && body.model === 'gemini-3.5-flash-lite') {
+            return {
+              ok: false,
+              status: 503,
+              async json() {
+                return { error: 'Upstream temporarily unavailable' };
+              }
+            };
+          }
+          if (body.provider === 'gemini' && body.model === 'gemini-3.1-flash-lite') {
+            return {
+              ok: true,
+              status: 200,
+              async json() {
+                return { reply: 'הצלחה דרך שער הענן ב-gemini-3.1-flash-lite' };
+              }
+            };
+          }
+          return {
+            ok: false,
+            status: 503,
+            async json() {
+              return { error: 'Unexpected model call' };
+            }
+          };
+        }
+        if (url.includes('generativelanguage.googleapis.com')) {
+          callSeq.push('direct:gemini:401');
+          return {
+            ok: false,
+            status: 401,
+            async json() {
+              return { error: 'API key expired' };
+            }
+          };
+        }
+        throw new Error(`Unexpected URL in Gate 14A: ${url}`);
+      });
+
+      const gwRecoveryReply = await X.callMultiTierAI('פענח עמוד בדיקה', {
+        inlineImages: [{ mimeType: 'image/jpeg', data: 'QUJD' }],
+        preferVision: true
+      });
+      assert.strictEqual(
+        gwRecoveryReply,
+        'הצלחה דרך שער הענן ב-gemini-3.1-flash-lite',
+        'Gemini tier must succeed on gemini-3.1-flash-lite via Cloud Gateway after stale local key 401'
+      );
+      assert.deepStrictEqual(callSeq, [
+        'gateway:gemini:gemini-3.5-flash-lite',
+        'direct:gemini:401',
+        'gateway:gemini:gemini-3.1-flash-lite'
+      ]);
+      assert.ok(
+        warnMessages.some((m) => /stale local/i.test(m) && /Cloud Gateway/i.test(m)),
+        'Expected console.warn explaining stale local key auth error is ignored while Cloud Gateway is active'
+      );
+      assert.strictEqual(env.sandbox.window.__lastAiChainFailure, null);
+    } finally {
+      if (typeof prevOpsControl === 'undefined') {
+        delete env.sandbox.__OPS_CONTROL__;
+      } else {
+        env.sandbox.__OPS_CONTROL__ = prevOpsControl;
+      }
+      env.sandbox.console.warn = prevConsoleWarn;
+      X.appState.apiConfig = prevApiConfig;
+      if (prevStoredGeminiKey === null) env.localStorageMock.removeItem('gemini_api_key');
+      else env.localStorageMock.setItem('gemini_api_key', prevStoredGeminiKey);
+      if (prevStoredVerifiedGemini === null) env.localStorageMock.removeItem('verified_gemini_model');
+      else env.localStorageMock.setItem('verified_gemini_model', prevStoredVerifiedGemini);
+    }
+
+    // 14B: ops_control.json and AIService.openrouterModels exclude degraded nemotron-3-ultra model
+    const opsControlV661 = JSON.parse(readRepoFile('ops_control.json'));
+    assert.strictEqual(opsControlV661.version, '6.6.1', 'ops_control.json version must be 6.6.1');
+    assert.strictEqual(
+      opsControlV661.remoteModels.openrouter.includes('nvidia/nemotron-3-ultra-550b-a55b:free'),
+      false,
+      'ops_control.json must exclude nvidia/nemotron-3-ultra-550b-a55b:free'
+    );
+    assert.strictEqual(
+      X.AIService.openrouterModels.includes('nvidia/nemotron-3-ultra-550b-a55b:free'),
+      false,
+      'AIService.openrouterModels must exclude nvidia/nemotron-3-ultra-550b-a55b:free'
+    );
+
+    results.push('[Gate 14 - v6.6.1 Cloud Gateway Stale-Local-Key 401 Trap Fix & Broken Model Removal] PASSED');
+  }
+
   console.log('================================================================');
-  console.log('v6.6 FULL SELF-HEALING AUDIT & E2E VERIFICATION SUITE');
+  console.log('v6.6.1 FULL SELF-HEALING AUDIT & E2E VERIFICATION SUITE');
   console.log('================================================================');
   for (const line of results) {
     console.log('✅ ' + line);
   }
   console.log('----------------------------------------------------------------');
-  console.log(`TOTAL: ${results.length}/13 AUDIT GATES PASSED (100%)`);
+  console.log(`TOTAL: ${results.length}/14 AUDIT GATES PASSED (100%)`);
   console.log('================================================================');
 }
 
