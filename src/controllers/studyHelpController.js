@@ -6944,7 +6944,7 @@ async function completeStudyHelpUnitAndGenerateExam(unit) {
   }
   if (!Array.isArray(appState.trackProgress.study_help)) {
     appState.trackProgress.study_help = [];
-  }
+  } 
   if (!appState.trackProgress.study_help.includes(unit.id)) {
     appState.trackProgress.study_help.push(unit.id);
   }
