@@ -1,5 +1,5 @@
 {
-  "version": "6.6.1",
+  "version": "6.6.2",
   "cloudGatewayUrl": "https://learning-gateway.oshri-kataribas.workers.dev",
   "remoteModels": {
     "groqText": ["openai/gpt-oss-120b", "openai/gpt-oss-20b"],

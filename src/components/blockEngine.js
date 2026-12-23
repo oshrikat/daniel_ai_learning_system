@@ -121,43 +121,179 @@ function renderChecklistBlock(container, block) {
 }
 
 /**
- * בלוק 7: משימת גיליון נתונים וחישוב (spreadsheet_task)
+ * בורח תווים מיוחדים להצגה בטוחה ב-HTML
+ * @param {*} str
+ * @returns {string}
+ */
+function escapeSpreadsheetHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+/**
+ * ממיר בלוק spreadsheet_task לפורמט רב-ברירתי (4 אפשרויות + correct_index).
+ * תומך לאחור בבלוקים ישנים שמכילים רק expected_numeric_answer.
+ * @param {object} block
+ * @returns {{ options: string[], correct_index: number }}
+ */
+function normalizeSpreadsheetMcq(block) {
+  const rawOptions = Array.isArray(block?.options) ? block.options : [];
+  const cleanedEntries = rawOptions
+    .map((opt, rawIdx) => ({ rawIdx, text: String(opt ?? '').trim() }))
+    .filter(entry => entry.text.length > 0);
+  const hasExplicitCorrectIdx =
+    block?.correct_index !== undefined &&
+    block?.correct_index !== null &&
+    String(block.correct_index).trim() !== '';
+  const parsedCorrectIdx = hasExplicitCorrectIdx ? Number(block.correct_index) : NaN;
+
+  if (
+    cleanedEntries.length >= 2 &&
+    Number.isInteger(parsedCorrectIdx) &&
+    parsedCorrectIdx >= 0 &&
+    parsedCorrectIdx < rawOptions.length
+  ) {
+    const mappedIdx = cleanedEntries.findIndex(e => e.rawIdx === parsedCorrectIdx);
+    if (mappedIdx >= 0) {
+      return {
+        options: cleanedEntries.map(e => e.text),
+        correct_index: mappedIdx
+      };
+    }
+  }
+
+  const rawAnswer = (
+    block?.expected_numeric_answer !== undefined &&
+    block?.expected_numeric_answer !== null &&
+    String(block.expected_numeric_answer).trim() !== ''
+  )
+    ? block.expected_numeric_answer
+    : (
+      block?.expected_answer !== undefined &&
+      block?.expected_answer !== null &&
+      String(block.expected_answer).trim() !== ''
+        ? block.expected_answer
+        : 0
+    );
+  const numericCandidate = Number(rawAnswer);
+  const expected = Number.isFinite(numericCandidate) ? numericCandidate : 0;
+  const absExpected = Math.abs(expected);
+
+  let step;
+  if (absExpected === 0) {
+    step = 100;
+  } else if (absExpected < 10) {
+    step = Number.isInteger(expected) ? 1 : 0.5;
+  } else if (absExpected < 100) {
+    step = 10;
+  } else if (absExpected < 1000) {
+    step = 50;
+  } else if (absExpected < 5000) {
+    step = 200;
+  } else if (absExpected < 20000) {
+    step = 500;
+  } else if (absExpected < 100000) {
+    step = 1000;
+  } else {
+    step = Math.pow(10, Math.floor(Math.log10(absExpected)) - 2) * 5;
+  }
+
+  const isInt = Number.isInteger(expected);
+  const roundClean = (n) => isInt ? Math.round(n) : Math.round(n * 100) / 100;
+  const exactVal = roundClean(expected);
+
+  const seedText = `${block?.title || ''}|${block?.action_prompt || ''}`;
+  const targetSlot = Math.abs(Math.round(absExpected) + seedText.length) % 4;
+  const neededBelow = Math.min(targetSlot, 3);
+  const neededAbove = 3 - neededBelow;
+
+  const candidateValues = new Set([exactVal]);
+  const offsets = [];
+  for (let b = 1; b <= neededBelow; b++) offsets.push(-b * step);
+  for (let a = 1; a <= neededAbove; a++) offsets.push(a * step);
+  for (let k = 1; k <= 10; k++) {
+    offsets.push((neededAbove + k) * step);
+    offsets.push(-(neededBelow + k) * step);
+  }
+
+  for (const delta of offsets) {
+    if (candidateValues.size >= 4) break;
+    const cand = roundClean(exactVal + delta);
+    if (exactVal >= 0 && cand < 0) continue;
+    candidateValues.add(cand);
+  }
+
+  const sortedValues = Array.from(candidateValues).slice(0, 4).sort((a, b) => a - b);
+  const correctIndex = sortedValues.indexOf(exactVal);
+
+  const headerText = Array.isArray(block?.table_data?.headers)
+    ? block.table_data.headers.join(' ')
+    : '';
+  const contextText = `${block?.title || ''} ${block?.instructions || ''} ${block?.action_prompt || ''} ${headerText}`;
+  const useCurrency = /₪|ש"ח|ש״ח|סכום|יתרה|תשלום|שקל/.test(contextText);
+  const suffix = useCurrency ? ' ₪' : '';
+  const formatNum = (n) => `${n.toLocaleString('en-US', { maximumFractionDigits: 2 })}${suffix}`;
+
+  return {
+    options: sortedValues.map(formatNum),
+    correct_index: correctIndex >= 0 ? correctIndex : 0
+  };
+}
+
+/**
+ * בלוק 7: משימת גיליון נתונים וחישוב (spreadsheet_task) — פורמט רב-ברירתי
  */
 function renderSpreadsheetBlock(container, block) {
   const td = block.table_data || { headers: [], rows: [] };
+  const mcq = normalizeSpreadsheetMcq(block);
+  const markers = ['א', 'ב', 'ג', 'ד'];
+  const explanationText = String(block.explanation || '').trim();
+
   container.innerHTML = `
-    <div class="spreadsheet-block-card">
+    <div class="spreadsheet-block-card" dir="rtl">
       <div class="spreadsheet-header">
         <span class="ss-icon">📊</span>
         <div>
-          <h4 class="ss-title">${block.title || 'משימת נתונים'}</h4>
-          <p class="ss-instructions">${block.instructions || ''}</p>
+          <h4 class="ss-title">${escapeSpreadsheetHtml(block.title || 'משימת נתונים')}</h4>
+          <p class="ss-instructions">${escapeSpreadsheetHtml(block.instructions || '')}</p>
         </div>
       </div>
       <div class="ss-table-wrapper">
         <table class="spreadsheet-grid-table">
           <thead>
             <tr>
-              ${(td.headers || []).map(h => `<th>${h}</th>`).join('')}
+              ${(td.headers || []).map(h => `<th>${escapeSpreadsheetHtml(h)}</th>`).join('')}
             </tr>
           </thead>
           <tbody>
             ${(td.rows || []).map(row => `
               <tr>
-                ${row.map(cell => `<td>${cell}</td>`).join('')}
+                ${row.map(cell => `<td>${escapeSpreadsheetHtml(cell)}</td>`).join('')}
               </tr>
             `).join('')}
           </tbody>
         </table>
       </div>
       <div class="ss-action-box">
-        <label class="ss-prompt-label"><strong>שאלה:</strong> ${block.action_prompt || ''}</label>
-        <div class="ss-input-group">
-          <input type="number" class="styled-input ss-answer-input" placeholder="הקלד כאן מספר..." />
-          <button class="primary-btn ss-check-btn" type="button">בדוק תשובה</button>
-          ${block.hint ? `<button class="secondary-btn ss-hint-btn" type="button">💡 רמז</button>` : ''}
+        <label class="ss-prompt-label"><strong>שאלה:</strong> ${escapeSpreadsheetHtml(block.action_prompt || '')}</label>
+        <div class="exercise-options-list ss-options-list">
+          ${mcq.options.map((opt, oIdx) => `
+            <button class="exercise-option-btn ss-option-btn" type="button" data-idx="${oIdx}">
+              <span class="option-marker">${markers[oIdx] || oIdx + 1}</span>
+              <span class="option-text">${escapeSpreadsheetHtml(opt)}</span>
+            </button>
+          `).join('')}
         </div>
-        ${block.hint ? `<div class="ss-hint-text" style="display: none;">${block.hint}</div>` : ''}
+        ${block.hint ? `
+          <div class="ss-input-group">
+            <button class="secondary-btn ss-hint-btn" type="button">💡 רמז</button>
+          </div>
+          <div class="ss-hint-text" style="display: none;">${escapeSpreadsheetHtml(block.hint)}</div>
+        ` : ''}
         <div class="ss-feedback-msg" style="display: none;"></div>
       </div>
     </div>
@@ -171,22 +307,35 @@ function renderSpreadsheetBlock(container, block) {
     };
   }
 
-  const checkBtn = container.querySelector('.ss-check-btn');
-  const input = container.querySelector('.ss-answer-input');
+  const buttons = container.querySelectorAll('.ss-option-btn');
   const fb = container.querySelector('.ss-feedback-msg');
-  if (checkBtn && input && fb) {
-    checkBtn.onclick = () => {
-      const val = Number(input.value);
-      const expected = Number(block.expected_numeric_answer);
+  buttons.forEach(btn => {
+    btn.onclick = () => {
+      const chosen = Number(btn.dataset.idx);
+      buttons.forEach(b => b.classList.remove('selected', 'correct', 'wrong'));
+      btn.classList.add('selected');
+
+      if (!fb) return;
       fb.style.display = 'block';
-      if (val === expected) {
+      if (chosen === mcq.correct_index) {
+        btn.classList.add('correct');
         fb.className = 'ss-feedback-msg success';
-        fb.textContent = 'כל הכבוד! חישוב מדויק ונכון מאוד 🌟';
-        SoundService.playSuccessSound();
+        fb.textContent = explanationText
+          ? `כל הכבוד! תשובה מדויקת ונכונה מאוד 🌟 ${explanationText}`
+          : 'כל הכבוד! תשובה מדויקת ונכונה מאוד 🌟';
+        if (typeof SoundService !== 'undefined' && SoundService && typeof SoundService.playSuccessSound === 'function') {
+          SoundService.playSuccessSound();
+        }
       } else {
+        btn.classList.add('wrong');
         fb.className = 'ss-feedback-msg error';
-        fb.textContent = `לא בדיוק (קיבלת ${val}). נסה שוב או היעזר ברמז למעלה!`;
+        fb.textContent = 'לא בדיוק — בדוק שוב את הנתונים בטבלה ונסה לבחור אפשרות אחרת! 💪';
       }
     };
-  }
+  });
+}
+
+if (typeof window !== 'undefined') {
+  window.normalizeSpreadsheetMcq = normalizeSpreadsheetMcq;
+  window.renderSpreadsheetBlock = renderSpreadsheetBlock;
 }

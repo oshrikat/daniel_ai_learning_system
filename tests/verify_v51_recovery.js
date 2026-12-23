@@ -292,6 +292,7 @@ function createAppSandbox() {
     'src/services/ai/openRouterService.js',
     'src/services/ai/aiOrchestrator.js',
     'src/components/journalGridBlock.js',
+    'src/components/blockEngine.js',
     'src/components/feedbackHub.js',
     'src/controllers/studyHelpController.js',
     'src/components/globalAiBubble.js'
@@ -341,6 +342,10 @@ function createAppSandbox() {
       buildCompactJournalFallback,
       buildAnalogousThinkingHint,
       evaluateJournalLocally,
+      renderSpreadsheetBlock,
+      normalizeSpreadsheetMcq,
+      buildFallbackSummaryExamUnit,
+      sanitizeSummaryExamSpreadsheetBlock,
       FeedbackHub
     };
     `,
@@ -1305,7 +1310,7 @@ async function runVerificationSuite() {
     ].map((m) => m[1]);
     assert.ok(localAssetRefs.length >= 26, 'All local stylesheets and scripts in index.html must be checked');
     for (const ref of localAssetRefs) {
-      assert.ok(ref.endsWith('?v=6.6.1'), `Local asset in index.html must use ?v=6.6.1 cache-busting, found: ${ref}`);
+      assert.ok(ref.endsWith('?v=6.6.2'), `Local asset in index.html must use ?v=6.6.2 cache-busting, found: ${ref}`);
     }
 
     results.push('[Gate 9 - v5.2 Resilience (401 Early-Exit, Vision Guard, 402 Retry, DB Pause, KeyVault & UI/Cache)] PASSED');
@@ -1505,9 +1510,9 @@ async function runVerificationSuite() {
     assert.strictEqual(errDup, false, 'Identical error within 15-min cooldown must be deduplicated');
     assert.strictEqual(env.toastLog.length, 0, 'OpsClient telemetry must be 100% silent with zero toasts');
 
-    // 10E: ops_control.json v6.6.1 valid JSON, AIService defaults, discover_models.py qwen3.8 unblocked, index.html ?v=6.6.1 & CHUNK_SIZE = 2
+    // 10E: ops_control.json v6.6.2 valid JSON, AIService defaults, discover_models.py qwen3.8 unblocked, index.html ?v=6.6.2 & CHUNK_SIZE = 2
     const opsControlParsed = JSON.parse(readRepoFile('ops_control.json'));
-    assert.strictEqual(opsControlParsed.version, '6.6.1');
+    assert.strictEqual(opsControlParsed.version, '6.6.2');
     assert.deepStrictEqual(opsControlParsed.remoteModels.groqText, [
       'openai/gpt-oss-120b',
       'openai/gpt-oss-20b'
@@ -1549,9 +1554,9 @@ async function runVerificationSuite() {
     );
 
     const indexHtmlSrcV6 = readRepoFile('index.html');
-    const opsScriptPos = indexHtmlSrcV6.indexOf('src="src/core/opsClient.js?v=6.6.1"');
-    const orchScriptPos = indexHtmlSrcV6.indexOf('src="src/services/ai/aiOrchestrator.js?v=6.6.1"');
-    assert.ok(opsScriptPos > 0 && orchScriptPos > opsScriptPos, 'index.html must load src/core/opsClient.js?v=6.6.1 before aiOrchestrator.js');
+    const opsScriptPos = indexHtmlSrcV6.indexOf('src="src/core/opsClient.js?v=6.6.2"');
+    const orchScriptPos = indexHtmlSrcV6.indexOf('src="src/services/ai/aiOrchestrator.js?v=6.6.2"');
+    assert.ok(opsScriptPos > 0 && orchScriptPos > opsScriptPos, 'index.html must load src/core/opsClient.js?v=6.6.2 before aiOrchestrator.js');
 
     results.push('[Gate 10 - v6.0 Active Groq Models, JSON Fallback, Cloud Gateway, OpsClient & Release] PASSED');
   }
@@ -1901,7 +1906,7 @@ async function runVerificationSuite() {
 
     const indexHtml65 = readRepoFile('index.html');
     assert.ok(indexHtml65.includes('id="global-feedback-btn"'), 'index.html must include #global-feedback-btn');
-    assert.ok(indexHtml65.includes('src="src/components/feedbackHub.js?v=6.6.1"'), 'index.html must load src/components/feedbackHub.js?v=6.6.1');
+    assert.ok(indexHtml65.includes('src="src/components/feedbackHub.js?v=6.6.2"'), 'index.html must load src/components/feedbackHub.js?v=6.6.2');
     const bubbleSrc65 = readRepoFile('src/components/globalAiBubble.js');
     assert.ok(bubbleSrc65.includes('id="global-ai-feedback-btn"') && bubbleSrc65.includes('💬 שלח הערה על המסך הזה'), 'globalAiBubble.js must include feedback trigger button');
 
@@ -2167,10 +2172,10 @@ async function runVerificationSuite() {
     }
 
     // 14B: ops_control.json and AIService.openrouterModels exclude degraded nemotron-3-ultra model
-    const opsControlV661 = JSON.parse(readRepoFile('ops_control.json'));
-    assert.strictEqual(opsControlV661.version, '6.6.1', 'ops_control.json version must be 6.6.1');
+    const opsControlV662 = JSON.parse(readRepoFile('ops_control.json'));
+    assert.strictEqual(opsControlV662.version, '6.6.2', 'ops_control.json version must be 6.6.2');
     assert.strictEqual(
-      opsControlV661.remoteModels.openrouter.includes('nvidia/nemotron-3-ultra-550b-a55b:free'),
+      opsControlV662.remoteModels.openrouter.includes('nvidia/nemotron-3-ultra-550b-a55b:free'),
       false,
       'ops_control.json must exclude nvidia/nemotron-3-ultra-550b-a55b:free'
     );
@@ -2183,14 +2188,200 @@ async function runVerificationSuite() {
     results.push('[Gate 14 - v6.6.1 Cloud Gateway Stale-Local-Key 401 Trap Fix & Broken Model Removal] PASSED');
   }
 
+  // =========================================================================
+  // [Gate 15 - v6.6.2 Spreadsheet / Adjusted-Balance Multiple-Choice Conversion]
+  // =========================================================================
+  {
+    function makeInteractiveSpreadsheetContainer() {
+      const makeClassList = () => {
+        const set = new Set();
+        return {
+          add(...names) { names.forEach((n) => n && set.add(n)); },
+          remove(...names) { names.forEach((n) => set.delete(n)); },
+          contains(n) { return set.has(n); }
+        };
+      };
+      let html = '';
+      let optionButtons = [];
+      let hintBtn = null;
+      let hintText = null;
+      let feedbackEl = null;
+
+      return {
+        get innerHTML() { return html; },
+        set innerHTML(val) {
+          html = String(val || '');
+          optionButtons = [];
+          const btnMatches = html.matchAll(/<button[^>]*class="[^"]*ss-option-btn[^"]*"[^>]*data-idx="(\d+)"[^>]*>([\s\S]*?)<\/button>/g);
+          for (const m of btnMatches) {
+            optionButtons.push({
+              disabled: false,
+              dataset: { idx: m[1] },
+              textContent: m[2].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(),
+              classList: makeClassList(),
+              onclick: null
+            });
+          }
+          hintBtn = html.includes('ss-hint-btn') ? { onclick: null } : null;
+          hintText = html.includes('ss-hint-text') ? { style: { display: 'none' }, textContent: '' } : null;
+          feedbackEl = html.includes('ss-feedback-msg') ? { style: { display: 'none' }, className: '', textContent: '' } : null;
+        },
+        querySelector(sel) {
+          if (sel === '.ss-hint-btn') return hintBtn;
+          if (sel === '.ss-hint-text') return hintText;
+          if (sel === '.ss-feedback-msg') return feedbackEl;
+          return null;
+        },
+        querySelectorAll(sel) {
+          if (sel === '.ss-option-btn') return optionButtons;
+          return [];
+        }
+      };
+    }
+
+    const origPlaySuccess = env.sandbox.SoundService.playSuccessSound;
+    let successSoundCalls = 0;
+    env.sandbox.SoundService.playSuccessSound = () => { successSoundCalls += 1; };
+
+    try {
+      // 15A: New explicit options + correct_index + explanation spreadsheet_task
+      const explicitBlock = {
+        type: 'spreadsheet_task',
+        title: 'דף התאמה בנקאית — יתרה מתואמת',
+        instructions: 'בחר את היתרה המתואמת הנכונה לפי הטבלה.',
+        table_data: {
+          headers: ['פריט', 'סכום (₪)'],
+          rows: [['יתרה לפי דף בנק', '10,000'], ['הפקדה בדרך', '2,500'], ['שיקים שלא נפרעו', '1,200']]
+        },
+        action_prompt: 'מהי היתרה המתואמת?',
+        options: ['10,000 ₪', '11,300 ₪', '12,500 ₪', '8,800 ₪'],
+        correct_index: 1,
+        explanation: 'יתרה בדף בנק 10,000 + הפקדה בדרך 2,500 - שיקים שלא נפרעו 1,200 = 11,300 ₪.',
+        hint: 'מוסיפים הפקדות בדרך ומחסירים שיקים שלא נפרעו.'
+      };
+      const explicitHost = makeInteractiveSpreadsheetContainer();
+      X.renderSpreadsheetBlock(explicitHost, explicitBlock);
+
+      assert.strictEqual(/<input[^>]*type=["']number["']/i.test(explicitHost.innerHTML), false, 'Must render zero <input type="number"> for explicit spreadsheet_task');
+      assert.strictEqual(explicitHost.innerHTML.includes('דף התאמה בנקאית'), true, 'Title must remain rendered');
+      assert.strictEqual(explicitHost.innerHTML.includes('10,000'), true, 'Table data must remain rendered');
+      const explicitBtns = explicitHost.querySelectorAll('.ss-option-btn');
+      assert.strictEqual(explicitBtns.length, 4, 'Must render exactly 4 multiple-choice buttons');
+
+      // Hint toggle works
+      const hintBtn = explicitHost.querySelector('.ss-hint-btn');
+      const hintBox = explicitHost.querySelector('.ss-hint-text');
+      assert.ok(hintBtn && hintBox, 'Hint button and text must render when block.hint is present');
+      hintBtn.onclick();
+      assert.strictEqual(hintBox.style.display, 'block', 'Clicking hint button must show hint');
+
+      // Wrong click gives gentle error without locking buttons
+      const fb = explicitHost.querySelector('.ss-feedback-msg');
+      explicitBtns[0].onclick();
+      assert.strictEqual(fb.style.display, 'block');
+      assert.strictEqual(fb.className, 'ss-feedback-msg error');
+      assert.strictEqual(explicitBtns[0].classList.contains('wrong'), true);
+      assert.strictEqual(explicitBtns.every((b) => !b.disabled), true, 'Wrong click must NOT lock out retries');
+      assert.strictEqual(successSoundCalls, 0);
+
+      // Correct click gives green success + explanation + SoundService.playSuccessSound()
+      explicitBtns[1].onclick();
+      assert.strictEqual(fb.className, 'ss-feedback-msg success');
+      assert.strictEqual(explicitBtns[1].classList.contains('correct'), true);
+      assert.strictEqual(explicitBtns[0].classList.contains('wrong'), false);
+      assert.ok(fb.textContent.includes(explicitBlock.explanation), 'Success feedback must include block.explanation');
+      assert.strictEqual(successSoundCalls, 1, 'Correct click must trigger SoundService.playSuccessSound()');
+
+      // 15B: Legacy expected_numeric_answer-only block renders 4 deterministic numeric options & zero <input type="number">
+      const legacyBlock = {
+        type: 'spreadsheet_task',
+        title: 'חישוב יתרת בנק מתואמת',
+        instructions: 'חשב את היתרה הסופית.',
+        table_data: { headers: ['תיאור', 'סכום (₪)'], rows: [['יתרה', '8,400']] },
+        action_prompt: 'מהי היתרה המתואמת?',
+        expected_numeric_answer: 8400
+      };
+      const normLegacyA = X.normalizeSpreadsheetMcq(legacyBlock);
+      const normLegacyB = X.normalizeSpreadsheetMcq(legacyBlock);
+      assert.deepStrictEqual(normLegacyA, normLegacyB, 'normalizeSpreadsheetMcq must be deterministic');
+      assert.strictEqual(normLegacyA.options.length, 4, 'Legacy normalization must produce 4 options');
+      assert.strictEqual(new Set(normLegacyA.options).size, 4, 'All 4 normalized options must be distinct');
+      assert.ok(normLegacyA.options[normLegacyA.correct_index].includes('8,400'), 'Correct normalized option must contain exact expected numeric answer');
+
+      const legacyHost = makeInteractiveSpreadsheetContainer();
+      X.renderSpreadsheetBlock(legacyHost, legacyBlock);
+      assert.strictEqual(/<input[^>]*type=["']number["']/i.test(legacyHost.innerHTML), false, 'Must render zero <input type="number"> for legacy spreadsheet_task');
+      const legacyBtns = legacyHost.querySelectorAll('.ss-option-btn');
+      assert.strictEqual(legacyBtns.length, 4, 'Legacy block must render 4 multiple-choice buttons');
+      const legacyFb = legacyHost.querySelector('.ss-feedback-msg');
+      const wrongIdx = normLegacyA.correct_index === 0 ? 1 : 0;
+      legacyBtns[wrongIdx].onclick();
+      assert.strictEqual(legacyFb.className, 'ss-feedback-msg error');
+      legacyBtns[normLegacyA.correct_index].onclick();
+      assert.strictEqual(legacyFb.className, 'ss-feedback-msg success');
+      assert.strictEqual(successSoundCalls, 2);
+
+      // 15C: studyHelpController.js fallback, prompt & sanitizer for spreadsheet_task
+      const fallbackExam = X.buildFallbackSummaryExamUnit({ id: 'u_test_15', lesson_title: 'התאמת בנקים' }, 'acc_exam_test_15');
+      const fallbackSs = fallbackExam.blocks.find((b) => b && b.type === 'spreadsheet_task');
+      assert.ok(fallbackSs, 'Fallback summary exam must include a spreadsheet_task block');
+      assert.strictEqual(Array.isArray(fallbackSs.options) && fallbackSs.options.length, 4, 'Fallback spreadsheet_task must include 4 options');
+      assert.ok(Number.isInteger(fallbackSs.correct_index) && fallbackSs.correct_index >= 0 && fallbackSs.correct_index < 4, 'Fallback spreadsheet_task must include valid correct_index');
+      assert.ok(fallbackSs.options[fallbackSs.correct_index].includes('5,900'), 'Fallback correct option must sync with expected_numeric_answer 5900');
+      assert.ok(String(fallbackSs.explanation || '').trim().length > 0, 'Fallback spreadsheet_task must include explanation');
+
+      const shSrc15 = readRepoFile('src/controllers/studyHelpController.js');
+      assert.ok(
+        /3\.\s*בלוק\s*"spreadsheet_task"[^\n]*"options"[^\n]*"correct_index"[^\n]*"explanation"/.test(shSrc15),
+        'Summary exam prompt item 3 must require options, correct_index, and explanation'
+      );
+      assert.ok(
+        /multiple-choice|רב-ברירתי/.test(shSrc15) && shSrc15.includes('לעולם לא הקלדת מספר חופשית'),
+        'Summary exam prompt must explicitly forbid free numeric typing'
+      );
+
+      // Sanitizer must NOT leak fallback options onto an AI block that only returned expected_numeric_answer
+      const aiNumericOnlyBlock = {
+        type: 'spreadsheet_task',
+        title: 'התאמת בנק של חברת אלפא',
+        instructions: 'חשב יתרה מתואמת',
+        table_data: { headers: ['פריט', 'סכום (₪)'], rows: [['בנק', '12,000']] },
+        action_prompt: 'מהי היתרה המתואמת?',
+        expected_numeric_answer: 12000
+      };
+      const sanitizedNumericOnly = X.sanitizeSummaryExamSpreadsheetBlock(aiNumericOnlyBlock, fallbackSs);
+      assert.strictEqual(sanitizedNumericOnly.options.length, 4);
+      assert.ok(sanitizedNumericOnly.options[sanitizedNumericOnly.correct_index].includes('12,000'), 'Sanitizer must generate options matching AI expected_numeric_answer');
+      assert.notDeepStrictEqual(sanitizedNumericOnly.options, fallbackSs.options, 'Sanitizer must not leak fallback options onto numeric-only AI block');
+      assert.strictEqual(sanitizedNumericOnly.explanation, '', 'Sanitizer must not leak fallback explanation onto numeric-only AI block');
+
+      // Sanitizer preserves valid AI options & correct_index (including index 0)
+      const aiMcqBlock = {
+        type: 'spreadsheet_task',
+        title: 'התאמת בנק',
+        options: ['7,500 ₪', '8,000 ₪', '8,500 ₪', '9,000 ₪'],
+        correct_index: 0,
+        explanation: 'הסבר מותאם'
+      };
+      const sanitizedMcq = X.sanitizeSummaryExamSpreadsheetBlock(aiMcqBlock, fallbackSs);
+      assert.deepStrictEqual(sanitizedMcq.options, aiMcqBlock.options);
+      assert.strictEqual(sanitizedMcq.correct_index, 0);
+      assert.strictEqual(sanitizedMcq.explanation, 'הסבר מותאם');
+    } finally {
+      env.sandbox.SoundService.playSuccessSound = origPlaySuccess;
+    }
+
+    results.push('[Gate 15 - v6.6.2 Spreadsheet / Adjusted-Balance Multiple-Choice Conversion] PASSED');
+  }
+
   console.log('================================================================');
-  console.log('v6.6.1 FULL SELF-HEALING AUDIT & E2E VERIFICATION SUITE');
+  console.log('v6.6.2 FULL SELF-HEALING AUDIT & E2E VERIFICATION SUITE');
   console.log('================================================================');
   for (const line of results) {
     console.log('✅ ' + line);
   }
   console.log('----------------------------------------------------------------');
-  console.log(`TOTAL: ${results.length}/14 AUDIT GATES PASSED (100%)`);
+  console.log(`TOTAL: ${results.length}/15 AUDIT GATES PASSED (100%)`);
   console.log('================================================================');
 }
 

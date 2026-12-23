@@ -6607,7 +6607,7 @@ function buildFallbackSummaryExamUnit(unit, examUnitId) {
       {
         type: 'spreadsheet_task',
         title: 'משימת חישוב מעשית: חשבונית רכש ומע"מ',
-        instructions: 'עיין בנתוני העסקה שבטבלה וחשב את הסכום הכולל לתשלום לספק (כולל מע"מ).',
+        instructions: 'עיין בנתוני העסקה שבטבלה ובחר את הסכום הכולל לתשלום לספק (כולל מע"מ).',
         table_data: {
           headers: ['תיאור הפריט', 'סכום לפני מע"מ (₪)', 'סכום מע"מ 18% (₪)'],
           rows: [
@@ -6617,6 +6617,14 @@ function buildFallbackSummaryExamUnit(unit, examUnitId) {
         },
         action_prompt: 'מהו הסכום הכולל לתשלום לספק (לפני מע"מ + מע"מ עבור שני הפריטים יחד)?',
         expected_numeric_answer: 5900,
+        options: [
+          '5,000 ₪ (לפני מע"מ בלבד)',
+          '5,900 ₪ (לפני מע"מ + מע"מ)',
+          '4,720 ₪ (סחורה ומע"מ בלבד ללא הובלה)',
+          '6,800 ₪ (חיבור כפול של המע"מ)'
+        ],
+        correct_index: 1,
+        explanation: 'מחברים את הסכומים לפני מע"מ (4,000 + 1,000 = 5,000 ₪) ומוסיפים את סך המע"מ (720 + 180 = 900 ₪), וסה"כ 5,900 ₪.',
         hint: 'חבר את הסכומים לפני מע"מ (4,000 + 1,000 = 5,000) והוסף את סך המע"מ (720 + 180 = 900).'
       },
       {
@@ -6791,6 +6799,114 @@ function showExamReadyCelebrationModal(unit, examUnit) {
 }
 
 /**
+ * Sanitizes an AI-generated `spreadsheet_task` block into a guaranteed multiple-choice block
+ * BEFORE spreading any fallback fields, so fallback options never overwrite a legacy numeric AI answer.
+ * @param {object} b
+ * @param {object} fallbackBlock
+ * @returns {object}
+ */
+function sanitizeSummaryExamSpreadsheetBlock(b, fallbackBlock) {
+  const safeFb = fallbackBlock && typeof fallbackBlock === 'object' ? fallbackBlock : {};
+  const rawOptions = Array.isArray(b?.options) ? b.options : [];
+  const cleanedEntries = rawOptions
+    .map((opt, rawIdx) => ({ rawIdx, text: String(opt ?? '').trim() }))
+    .filter(entry => entry.text.length > 0);
+  const hasExplicitCorrectIdx =
+    b?.correct_index !== undefined &&
+    b?.correct_index !== null &&
+    String(b.correct_index).trim() !== '';
+  const parsedCorrectIdx = hasExplicitCorrectIdx ? Number(b.correct_index) : NaN;
+  const hasValidMcq =
+    cleanedEntries.length >= 2 &&
+    Number.isInteger(parsedCorrectIdx) &&
+    parsedCorrectIdx >= 0 &&
+    parsedCorrectIdx < rawOptions.length &&
+    cleanedEntries.some(e => e.rawIdx === parsedCorrectIdx);
+
+  const hasExplicitAnswer = (
+    b?.expected_numeric_answer !== undefined &&
+    b?.expected_numeric_answer !== null &&
+    String(b.expected_numeric_answer).trim() !== '' &&
+    Number.isFinite(Number(b.expected_numeric_answer))
+  );
+  const hasExplicitAltAnswer = (
+    b?.expected_answer !== undefined &&
+    b?.expected_answer !== null &&
+    String(b.expected_answer).trim() !== '' &&
+    Number.isFinite(Number(b.expected_answer))
+  );
+  const hasRawNumericAnswer = hasExplicitAnswer || hasExplicitAltAnswer;
+  const rawNumericValue = hasExplicitAnswer
+    ? Number(b.expected_numeric_answer)
+    : (hasExplicitAltAnswer ? Number(b.expected_answer) : safeFb.expected_numeric_answer);
+
+  const baseMeta = {
+    ...safeFb,
+    ...b,
+    instructions: b.instructions || b.instruction || safeFb.instructions,
+    action_prompt: b.action_prompt || b.question || safeFb.action_prompt,
+    expected_numeric_answer: rawNumericValue,
+    table_data: (b.table_data && Array.isArray(b.table_data.headers) && Array.isArray(b.table_data.rows))
+      ? b.table_data
+      : safeFb.table_data
+  };
+
+  if (hasValidMcq) {
+    const mappedIdx = cleanedEntries.findIndex(e => e.rawIdx === parsedCorrectIdx);
+    return {
+      ...baseMeta,
+      options: cleanedEntries.map(e => e.text),
+      correct_index: mappedIdx,
+      explanation: String(b.explanation || '').trim()
+    };
+  }
+
+  if (hasRawNumericAnswer) {
+    const normalizer = typeof normalizeSpreadsheetMcq === 'function'
+      ? normalizeSpreadsheetMcq
+      : (typeof window !== 'undefined' && typeof window.normalizeSpreadsheetMcq === 'function'
+        ? window.normalizeSpreadsheetMcq
+        : null);
+    const legacyInput = {
+      title: baseMeta.title,
+      instructions: baseMeta.instructions,
+      action_prompt: baseMeta.action_prompt,
+      table_data: baseMeta.table_data,
+      expected_numeric_answer: rawNumericValue
+    };
+    let normalized;
+    if (normalizer) {
+      normalized = normalizer(legacyInput);
+    } else {
+      const absExpected = Math.abs(rawNumericValue);
+      const step = absExpected === 0 ? 100 : (absExpected < 10 ? (Number.isInteger(rawNumericValue) ? 1 : 0.5) : (absExpected < 100 ? 10 : (absExpected < 1000 ? 50 : (absExpected < 5000 ? 200 : (absExpected < 20000 ? 500 : 1000)))));
+      const vals = [rawNumericValue - step, rawNumericValue, rawNumericValue + step, rawNumericValue + 2 * step]
+        .map(v => (rawNumericValue >= 0 && v < 0 ? rawNumericValue + 3 * step : v))
+        .sort((a, bVal) => a - bVal);
+      const headerText = Array.isArray(baseMeta.table_data?.headers) ? baseMeta.table_data.headers.join(' ') : '';
+      const suffix = /₪|ש"ח|ש״ח|סכום|יתרה|תשלום|שקל/.test(`${baseMeta.title || ''} ${baseMeta.instructions || ''} ${baseMeta.action_prompt || ''} ${headerText}`) ? ' ₪' : '';
+      normalized = {
+        options: vals.map(v => `${v.toLocaleString('en-US', { maximumFractionDigits: 2 })}${suffix}`),
+        correct_index: vals.indexOf(rawNumericValue)
+      };
+    }
+    return {
+      ...baseMeta,
+      options: normalized.options,
+      correct_index: normalized.correct_index,
+      explanation: String(b.explanation || '').trim()
+    };
+  }
+
+  return {
+    ...baseMeta,
+    options: Array.isArray(safeFb.options) ? [...safeFb.options] : [],
+    correct_index: Number.isInteger(safeFb.correct_index) ? safeFb.correct_index : 0,
+    explanation: String(b.explanation || safeFb.explanation || '').trim()
+  };
+}
+
+/**
  * Marks `unit` as completed, immediately auto-purges heavy base64 page images via `DatabaseManager.purgeUnitImages`,
  * gathers all concepts across all `unit.conceptBeats` and all questions across `unit.questions` to generate
  * a comprehensive Practical Summary Exam in `appState.accountingSummaryExams`, syncs via `DatabaseManager`,
@@ -6955,7 +7071,7 @@ ${practicedQuestionsSummary}
 החזר אובייקט JSON תקני בלבד עם מערך "blocks" הכולל בדיוק את הבלוקים הבאים:
 1. בלוק "text" ("style": "lead", "content": "פתיחה מעודדת למבחן המסכם")
 2. בלוק "callout" ("style": "rule", "title": "...", "text": "תזכורת לכלל החשבונאי המרכזי")
-3. בלוק "spreadsheet_task" ("title": "...", "instructions": "...", "table_data": { "headers": ["...", "..."], "rows": [["...", "..."]] }, "action_prompt": "...", "expected_numeric_answer": 1234, "hint": "...")
+3. בלוק "spreadsheet_task" ("title": "...", "instructions": "...", "table_data": { "headers": ["...", "..."], "rows": [["...", "..."]] }, "action_prompt": "...", "options": ["אפשרות א", "אפשרות ב", "אפשרות ג", "אפשרות ד"], "correct_index": 0, "expected_numeric_answer": 1234, "explanation": "...", "hint": "...") — חובה! שאלות יתרה מתואמת, דף התאמה וחישובי טבלה חייבות להיות תמיד בפורמט רב-ברירתי (multiple-choice) עם 4 אפשרויות בעברית ו-correct_index, לעולם לא הקלדת מספר חופשית.
 4. בלוק "journal_grid" ("title": "...", "scenario": "...", "accounts_options": ["חשבון א", "חשבון ב", "חשבון ג", "חשבון ד"], "expected_rows": [ { "account": "חשבון א", "debit": 1000, "credit": 0 }, { "account": "חשבון ב", "debit": 0, "credit": 1000 } ], "explanation": "...")
 5. חמישה (5) בלוקים מסוג "exercise" (לכל אחד: "type": "exercise", "question": "...", "options": ["תשובה 1", "תשובה 2", "תשובה 3", "תשובה 4"], "correct_index": 0, "hint": "...", "explanation": "...")
 6. בלוק אחד מסוג "ai_eval_qa" ("type": "ai_eval_qa", "question": "שאלת הבנה ושיקוף פתוחה במילים שלך", "core_concept": "...", "rubric_for_ai": "...")`;
@@ -6981,16 +7097,7 @@ ${practicedQuestionsSummary}
       const sanitizedBlocks = parsed.blocks.map(b => {
         if (!b || typeof b !== 'object') return null;
         if (b.type === 'spreadsheet_task') {
-          return {
-            ...fallbackExam.blocks[2],
-            ...b,
-            instructions: b.instructions || b.instruction || fallbackExam.blocks[2].instructions,
-            action_prompt: b.action_prompt || b.question || fallbackExam.blocks[2].action_prompt,
-            expected_numeric_answer: Number(b.expected_numeric_answer ?? b.expected_answer) || fallbackExam.blocks[2].expected_numeric_answer,
-            table_data: (b.table_data && Array.isArray(b.table_data.headers) && Array.isArray(b.table_data.rows))
-              ? b.table_data
-              : fallbackExam.blocks[2].table_data
-          };
+          return sanitizeSummaryExamSpreadsheetBlock(b, fallbackExam.blocks[2]);
         }
         if (b.type === 'journal_grid') {
           return {
