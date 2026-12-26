@@ -1310,7 +1310,7 @@ async function runVerificationSuite() {
     ].map((m) => m[1]);
     assert.ok(localAssetRefs.length >= 26, 'All local stylesheets and scripts in index.html must be checked');
     for (const ref of localAssetRefs) {
-      assert.ok(ref.endsWith('?v=6.6.2'), `Local asset in index.html must use ?v=6.6.2 cache-busting, found: ${ref}`);
+      assert.ok(ref.endsWith('?v=6.6.4'), `Local asset in index.html must use ?v=6.6.4 cache-busting, found: ${ref}`);
     }
 
     results.push('[Gate 9 - v5.2 Resilience (401 Early-Exit, Vision Guard, 402 Retry, DB Pause, KeyVault & UI/Cache)] PASSED');
@@ -1510,9 +1510,9 @@ async function runVerificationSuite() {
     assert.strictEqual(errDup, false, 'Identical error within 15-min cooldown must be deduplicated');
     assert.strictEqual(env.toastLog.length, 0, 'OpsClient telemetry must be 100% silent with zero toasts');
 
-    // 10E: ops_control.json v6.6.2 valid JSON, AIService defaults, discover_models.py qwen3.8 unblocked, index.html ?v=6.6.2 & CHUNK_SIZE = 2
+    // 10E: ops_control.json v6.6.4 valid JSON, AIService defaults, discover_models.py qwen3.8 unblocked, index.html ?v=6.6.4 & CHUNK_SIZE = 2
     const opsControlParsed = JSON.parse(readRepoFile('ops_control.json'));
-    assert.strictEqual(opsControlParsed.version, '6.6.2');
+    assert.strictEqual(opsControlParsed.version, '6.6.4');
     assert.deepStrictEqual(opsControlParsed.remoteModels.groqText, [
       'openai/gpt-oss-120b',
       'openai/gpt-oss-20b'
@@ -1554,9 +1554,9 @@ async function runVerificationSuite() {
     );
 
     const indexHtmlSrcV6 = readRepoFile('index.html');
-    const opsScriptPos = indexHtmlSrcV6.indexOf('src="src/core/opsClient.js?v=6.6.2"');
-    const orchScriptPos = indexHtmlSrcV6.indexOf('src="src/services/ai/aiOrchestrator.js?v=6.6.2"');
-    assert.ok(opsScriptPos > 0 && orchScriptPos > opsScriptPos, 'index.html must load src/core/opsClient.js?v=6.6.2 before aiOrchestrator.js');
+    const opsScriptPos = indexHtmlSrcV6.indexOf('src="src/core/opsClient.js?v=6.6.4"');
+    const orchScriptPos = indexHtmlSrcV6.indexOf('src="src/services/ai/aiOrchestrator.js?v=6.6.4"');
+    assert.ok(opsScriptPos > 0 && orchScriptPos > opsScriptPos, 'index.html must load src/core/opsClient.js?v=6.6.4 before aiOrchestrator.js');
 
     results.push('[Gate 10 - v6.0 Active Groq Models, JSON Fallback, Cloud Gateway, OpsClient & Release] PASSED');
   }
@@ -1906,7 +1906,7 @@ async function runVerificationSuite() {
 
     const indexHtml65 = readRepoFile('index.html');
     assert.ok(indexHtml65.includes('id="global-feedback-btn"'), 'index.html must include #global-feedback-btn');
-    assert.ok(indexHtml65.includes('src="src/components/feedbackHub.js?v=6.6.2"'), 'index.html must load src/components/feedbackHub.js?v=6.6.2');
+    assert.ok(indexHtml65.includes('src="src/components/feedbackHub.js?v=6.6.4"'), 'index.html must load src/components/feedbackHub.js?v=6.6.4');
     const bubbleSrc65 = readRepoFile('src/components/globalAiBubble.js');
     assert.ok(bubbleSrc65.includes('id="global-ai-feedback-btn"') && bubbleSrc65.includes('💬 שלח הערה על המסך הזה'), 'globalAiBubble.js must include feedback trigger button');
 
@@ -2173,7 +2173,7 @@ async function runVerificationSuite() {
 
     // 14B: ops_control.json and AIService.openrouterModels exclude degraded nemotron-3-ultra model
     const opsControlV662 = JSON.parse(readRepoFile('ops_control.json'));
-    assert.strictEqual(opsControlV662.version, '6.6.2', 'ops_control.json version must be 6.6.2');
+    assert.strictEqual(opsControlV662.version, '6.6.4', 'ops_control.json version must be 6.6.4');
     assert.strictEqual(
       opsControlV662.remoteModels.openrouter.includes('nvidia/nemotron-3-ultra-550b-a55b:free'),
       false,
@@ -2657,14 +2657,204 @@ async function runVerificationSuite() {
     results.push('[Gate 16 - v6.6.3 Backend Groq 20B TPM Cap & Feedback Screenshot Attachment] PASSED');
   }
 
+  // =========================================================================
+  // [Gate 17 - v6.6.4 Client-Side Screenshot Paste & Upload in Feedback Hub]
+  // =========================================================================
+  {
+    const prevConsoleError17 = env.sandbox.console.error;
+    const prevOpsControl17 = env.sandbox.__OPS_CONTROL__;
+    const prevSendFeedback17 = X.OpsClient.sendFeedback;
+    const prevQuerySelector17 = env.documentMock.querySelector;
+    const prevFileReader17 = env.sandbox.FileReader;
+
+    try {
+      // 17A: OpsClient.sendFeedback forwards attachment untouched, omits when absent, and redacts raw base64 from console.error
+      env.navigatorObj.onLine = true;
+      vm.runInContext('window.__OPS_CONTROL__ = { cloudGatewayUrl: "https://gw.example.com" };', env.sandbox);
+
+      const sampleBase64WithKeyLikeToken = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABgsk_FAKEKEYNOTARealKey123456==';
+      const sampleAttachment = {
+        mimeType: 'image/png',
+        base64: sampleBase64WithKeyLikeToken,
+        filename: 'paste-bug.png'
+      };
+
+      const sentPayloads17 = [];
+      env.setFetchHandler(async (url, opts) => {
+        if (String(url).endsWith('/api/notify')) {
+          sentPayloads17.push(JSON.parse(opts.body));
+        }
+        return { ok: true, status: 200, async text() { return '{"ok":true}'; }, async json() { return { ok: true }; } };
+      });
+
+      const okWithAttach = await X.OpsClient.sendFeedback({
+        category: 'משהו לא היה מובן 🤔',
+        message: 'מצורף צילום מסך לבדיקה',
+        attachment: sampleAttachment
+      });
+      assert.strictEqual(okWithAttach.ok, true);
+      assert.strictEqual(sentPayloads17.length, 1);
+      assert.deepStrictEqual(
+        sentPayloads17[0].attachment,
+        sampleAttachment,
+        'OpsClient.sendFeedback must forward attachment base64 untouched (no redactSecretsDeep corruption)'
+      );
+
+      const okWithoutAttach = await X.OpsClient.sendFeedback({
+        category: 'רעיון לשיפור 💡',
+        message: 'משוב טקסטואלי ללא תמונה'
+      });
+      assert.strictEqual(okWithoutAttach.ok, true);
+      assert.strictEqual(sentPayloads17.length, 2);
+      assert.strictEqual(
+        'attachment' in sentPayloads17[1],
+        false,
+        'OpsClient.sendFeedback must omit payload.attachment completely when null/omitted'
+      );
+
+      // Verify logOpsError never prints raw base64 on HTTP failure
+      const consoleErrors17 = [];
+      env.sandbox.console.error = (...args) => {
+        consoleErrors17.push(args);
+      };
+      env.setFetchHandler(async () => ({
+        ok: false,
+        status: 502,
+        statusText: 'Bad Gateway',
+        async text() {
+          return JSON.stringify({ error: 'Upstream webhook error' });
+        }
+      }));
+      const failWithAttach = await X.OpsClient.sendFeedback({
+        category: 'משהו לא היה מובן 🤔',
+        message: 'כשל שליחה עם צילום מסך',
+        attachment: sampleAttachment
+      });
+      assert.strictEqual(failWithAttach.ok, false);
+      assert.ok(consoleErrors17.length >= 1, 'Expected console.error log on sendFeedback HTTP failure');
+      const serializedErr17 = JSON.stringify(consoleErrors17[consoleErrors17.length - 1]);
+      assert.strictEqual(
+        serializedErr17.includes(sampleBase64WithKeyLikeToken),
+        false,
+        'console.error must NEVER contain raw attachment base64 string'
+      );
+      const errMeta17 = consoleErrors17[consoleErrors17.length - 1][1];
+      assert.deepStrictEqual(JSON.parse(JSON.stringify(errMeta17.attachment)), {
+        hasAttachment: true,
+        mimeType: 'image/png',
+        filename: 'paste-bug.png'
+      }, 'console.error must log only safe attachment metadata');
+
+      // 17B: FeedbackHub modal DOM controls, prepareFeedbackImageAttachment, submit forwarding & cleanup
+      X.FeedbackHub.init();
+      const modalEl17 = env.documentMock.getElementById('learner-feedback-modal');
+      assert.ok(modalEl17, 'FeedbackHub modal must exist');
+      assert.ok(modalEl17.innerHTML.includes('id="learner-feedback-file-input"'), 'Modal must include hidden file input');
+      assert.ok(modalEl17.innerHTML.includes('accept="image/png,image/jpeg,image/webp"'), 'File input must accept PNG/JPEG/WebP');
+      assert.ok(modalEl17.innerHTML.includes('id="learner-feedback-attach-btn"'), 'Modal must include attach button');
+      assert.ok(modalEl17.innerHTML.includes('📷 צרף צילום מסך (או הדבק Ctrl+V)'), 'Attach button must show expected Hebrew label');
+      assert.ok(modalEl17.innerHTML.includes('id="learner-feedback-attachment-preview"'), 'Modal must include preview container');
+      assert.ok(modalEl17.innerHTML.includes('id="learner-feedback-attachment-thumb"'), 'Preview must include thumbnail img');
+      assert.ok(modalEl17.innerHTML.includes('id="learner-feedback-remove-attachment-btn"') && modalEl17.innerHTML.includes('✕ הסר'), 'Preview must include remove button');
+
+      // Mock FileReader for prepareFeedbackImageAttachment (canvas unavailable fallback)
+      const validTinyPng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
+      env.sandbox.FileReader = class MockFileReader {
+        readAsDataURL(file) {
+          this.result = `data:${file.type};base64,${file._mockBase64 || validTinyPng}`;
+          if (typeof this.onload === 'function') this.onload();
+        }
+      };
+
+      const prepared = await X.FeedbackHub.prepareFeedbackImageAttachment({
+        name: 'screen cap.png',
+        type: 'image/png',
+        _mockBase64: validTinyPng
+      });
+      assert.deepStrictEqual(JSON.parse(JSON.stringify(prepared)), {
+        mimeType: 'image/png',
+        base64: validTinyPng,
+        filename: 'screen_cap.png'
+      });
+
+      // Reject unsupported MIME
+      let rejectedMime = false;
+      try {
+        await X.FeedbackHub.prepareFeedbackImageAttachment({ name: 'doc.pdf', type: 'application/pdf' });
+      } catch (_err) {
+        rejectedMime = true;
+      }
+      assert.strictEqual(rejectedMime, true, 'prepareFeedbackImageAttachment must reject unsupported MIME');
+
+      // Reject oversized image >= 1,800,000 base64 chars
+      let rejectedOversize = false;
+      try {
+        await X.FeedbackHub.prepareFeedbackImageAttachment({
+          name: 'huge.jpg',
+          type: 'image/jpeg',
+          _mockBase64: 'A'.repeat(1800000)
+        });
+      } catch (_err) {
+        rejectedOversize = true;
+      }
+      assert.strictEqual(rejectedOversize, true, 'prepareFeedbackImageAttachment must reject base64 >= 1,800,000 chars');
+
+      // Wire submit forwarding & post-success clearing
+      const textarea17 = env.documentMock.getElementById('learner-feedback-textarea');
+      const submitBtn17 = env.documentMock.getElementById('learner-feedback-submit-btn');
+      const previewEl17 = env.documentMock.getElementById('learner-feedback-attachment-preview');
+      const thumbEl17 = env.documentMock.getElementById('learner-feedback-attachment-thumb');
+      const infoEl17 = env.documentMock.getElementById('learner-feedback-attachment-info');
+      assert.ok(textarea17 && submitBtn17 && previewEl17 && thumbEl17 && infoEl17, 'Feedback modal elements must be registered');
+
+      const forwardedFromHub = [];
+      X.OpsClient.sendFeedback = async (args) => {
+        forwardedFromHub.push(args);
+        return { ok: true };
+      };
+
+      X.FeedbackHub.openModal({ contextExtra: { source: 'gate_17_test' } });
+      X.FeedbackHub._setAttachmentPreview(prepared, modalEl17);
+      assert.strictEqual(previewEl17.style.display, 'flex', 'Preview must show when attachment is set');
+      assert.ok(infoEl17.textContent.includes('screen_cap.png'), 'Preview info must display filename');
+      textarea17.value = 'בדיקת שליחת משוב עם צילום מסך';
+      await submitBtn17.onclick();
+
+      assert.strictEqual(forwardedFromHub.length, 1);
+      assert.deepStrictEqual(forwardedFromHub[0].attachment, prepared, 'FeedbackHub must pass _pendingAttachment into OpsClient.sendFeedback');
+      assert.strictEqual(X.FeedbackHub._pendingAttachment, null, '_pendingAttachment must be cleared after successful send');
+      assert.strictEqual(previewEl17.style.display, 'none', 'Preview box must hide after successful send');
+
+      // closeModal() also clears _pendingAttachment and hides preview
+      X.FeedbackHub.openModal();
+      X.FeedbackHub._setAttachmentPreview(prepared, modalEl17);
+      assert.strictEqual(X.FeedbackHub._pendingAttachment.filename, 'screen_cap.png');
+      X.FeedbackHub.closeModal();
+      assert.strictEqual(X.FeedbackHub._pendingAttachment, null, 'closeModal must clear _pendingAttachment');
+      assert.strictEqual(previewEl17.style.display, 'none', 'closeModal must hide preview box');
+    } finally {
+      env.sandbox.console.error = prevConsoleError17;
+      X.OpsClient.sendFeedback = prevSendFeedback17;
+      env.documentMock.querySelector = prevQuerySelector17;
+      env.sandbox.FileReader = prevFileReader17;
+      if (typeof prevOpsControl17 === 'undefined') {
+        delete env.sandbox.__OPS_CONTROL__;
+      } else {
+        env.sandbox.__OPS_CONTROL__ = prevOpsControl17;
+      }
+    }
+
+    results.push('[Gate 17 - v6.6.4 Client-Side Screenshot Paste & Upload in Feedback Hub] PASSED');
+  }
+
   console.log('================================================================');
-  console.log('v6.6.3 FULL SELF-HEALING AUDIT & E2E VERIFICATION SUITE');
+  console.log('v6.6.4 FULL SELF-HEALING AUDIT & E2E VERIFICATION SUITE');
   console.log('================================================================');
   for (const line of results) {
     console.log('✅ ' + line);
   }
   console.log('----------------------------------------------------------------');
-  console.log(`TOTAL: ${results.length}/16 AUDIT GATES PASSED (100%)`);
+  console.log(`TOTAL: ${results.length}/17 AUDIT GATES PASSED (100%)`);
   console.log('================================================================');
 }
 

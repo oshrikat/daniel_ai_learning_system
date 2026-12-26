@@ -1,5 +1,5 @@
 /**
- * Client-Side Operations Telemetry, Offline Banner & Remote Control Channel (v6.6)
+ * Client-Side Operations Telemetry, Offline Banner & Remote Control Channel (v6.6.4)
  * Exposes `window.OpsClient` without any hardcoded secrets or personal identifiers.
  */
 (function (globalScope) {
@@ -88,6 +88,68 @@
       || normalized === 'checkpoint';
   }
 
+  function normalizeFeedbackAttachment(attachment) {
+    if (!attachment || typeof attachment !== 'object' || Array.isArray(attachment)) {
+      return null;
+    }
+    const mimeType = typeof attachment.mimeType === 'string'
+      ? attachment.mimeType.trim().toLowerCase()
+      : '';
+    const base64 = typeof attachment.base64 === 'string'
+      ? attachment.base64.trim()
+      : '';
+    if (!mimeType || !base64) {
+      return null;
+    }
+    const filename = typeof attachment.filename === 'string' && attachment.filename.trim()
+      ? attachment.filename.trim().slice(0, 80)
+      : 'feedback-screenshot.jpg';
+    return { mimeType, base64, filename };
+  }
+
+  function sanitizeLogMeta(meta, depth = 0) {
+    if (depth > 6 || meta === null || meta === undefined) {
+      return meta;
+    }
+    if (typeof meta === 'string') {
+      return redactSecretsString(meta);
+    }
+    if (meta instanceof Error) {
+      return {
+        name: redactSecretsString(meta.name || 'Error'),
+        message: redactSecretsString(meta.message || ''),
+        stack: redactSecretsString(String(meta.stack || '').slice(0, 500))
+      };
+    }
+    if (Array.isArray(meta)) {
+      return meta.map((item) => sanitizeLogMeta(item, depth + 1));
+    }
+    if (typeof meta === 'object') {
+      const clean = {};
+      for (const [k, v] of Object.entries(meta)) {
+        if (k === 'attachment') {
+          if (v && typeof v === 'object' && !Array.isArray(v)) {
+            clean.attachment = {
+              hasAttachment: Boolean(v.hasAttachment || (v.mimeType && v.base64)),
+              mimeType: v.mimeType ? redactSecretsString(String(v.mimeType)) : '',
+              filename: v.filename ? redactSecretsString(String(v.filename)) : ''
+            };
+          } else {
+            clean.attachment = { hasAttachment: false, mimeType: '', filename: '' };
+          }
+        } else if (k === 'base64' || k === 'dataUrl') {
+          clean[k] = '[OMITTED]';
+        } else if (/(?:api[-_]?key|token|secret|password|authorization)/i.test(k)) {
+          clean[k] = '[REDACTED]';
+        } else {
+          clean[k] = sanitizeLogMeta(v, depth + 1);
+        }
+      }
+      return clean;
+    }
+    return meta;
+  }
+
   function logOpsError(contextLabel, meta = {}) {
     try {
       const logger = (globalScope.console && typeof globalScope.console.error === 'function')
@@ -95,7 +157,7 @@
         : (typeof console !== 'undefined' ? console : null);
       if (!logger || typeof logger.error !== 'function') return;
       const cleanLabel = redactSecretsString(String(contextLabel || 'error').trim());
-      const cleanMeta = redactSecretsDeep(meta);
+      const cleanMeta = sanitizeLogMeta(meta);
       logger.error(`[OpsClient] ${cleanLabel}`, cleanMeta);
     } catch (_e) {}
   }
@@ -506,10 +568,18 @@
       return await this._postNotify('achievement', title, details);
     },
 
-    async sendFeedback({ category = 'משהו לא היה מובן 🤔', message = '', contextExtra = null } = {}) {
+    async sendFeedback({ category = 'משהו לא היה מובן 🤔', message = '', contextExtra = null, attachment = null } = {}) {
       let endpoint = '';
       let pageContext = {};
       let timestamp = new Date().toISOString();
+      const normalizedAttachment = normalizeFeedbackAttachment(attachment);
+      const attachmentLogInfo = normalizedAttachment
+        ? {
+            hasAttachment: true,
+            mimeType: normalizedAttachment.mimeType,
+            filename: normalizedAttachment.filename
+          }
+        : null;
       try {
         const cleanMessage = redactSecretsString(String(message || '').trim());
         if (!cleanMessage) {
@@ -570,6 +640,14 @@
           pageContext
         };
 
+        if (normalizedAttachment) {
+          payload.attachment = {
+            mimeType: normalizedAttachment.mimeType,
+            base64: normalizedAttachment.base64,
+            filename: normalizedAttachment.filename
+          };
+        }
+
         const res = await globalScope.fetch(endpoint, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -578,7 +656,7 @@
 
         if (!res || !res.ok) {
           const { serverError, responseSnippet } = await readErrorResponseDetails(res);
-          logOpsError('sendFeedback HTTP failure', {
+          const errorMeta = {
             type: 'feedback',
             endpoint,
             status: res ? res.status : null,
@@ -587,7 +665,11 @@
             responseSnippet,
             pageContext,
             timestamp
-          });
+          };
+          if (attachmentLogInfo) {
+            errorMeta.attachment = attachmentLogInfo;
+          }
+          logOpsError('sendFeedback HTTP failure', errorMeta);
           return {
             ok: false,
             error: serverError || 'לא הצלחנו לשלוח את המשוב כרגע. נסה שוב בעוד רגע.'
@@ -596,7 +678,7 @@
 
         return { ok: true };
       } catch (err) {
-        logOpsError('sendFeedback exception', {
+        const catchMeta = {
           type: 'feedback',
           endpoint,
           name: err?.name || 'Error',
@@ -604,7 +686,11 @@
           stack: String(err?.stack || '').slice(0, 500),
           pageContext,
           timestamp
-        });
+        };
+        if (attachmentLogInfo) {
+          catchMeta.attachment = attachmentLogInfo;
+        }
+        logOpsError('sendFeedback exception', catchMeta);
         return { ok: false, error: 'שגיאה זמנית בשליחת המשוב. אנא נסה שוב מאוחר יותר.' };
       }
     },
