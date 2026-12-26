@@ -1426,7 +1426,7 @@ async function runVerificationSuite() {
       assert.deepStrictEqual(await healthRes.json(), {
         ok: true,
         service: 'adaptive-learning-gateway',
-        version: '6.5',
+        version: '6.6',
         providers: { gemini: true, groq: true, openrouter: false, mail: true }
       });
 
@@ -1609,8 +1609,8 @@ async function runVerificationSuite() {
       }
     }
 
-    // 11C: Worker v6.5 checks: forwardGemini default != gemini-2.5-flash-lite, 4096 jsonMode floor, response_format guards, OR reasoning fallback
-    assert.ok(workerSrcV64.includes("version: '6.5'"), 'cloud/cloudflare_worker.js must expose /health version 6.5');
+    // 11C: Worker v6.6 checks: forwardGemini default != gemini-2.5-flash-lite, gpt-oss-20b 2048 cap, 4096 jsonMode floor, response_format guards, OR reasoning fallback
+    assert.ok(workerSrcV64.includes("version: '6.6'"), 'cloud/cloudflare_worker.js must expose /health version 6.6');
     assert.ok(!/function\s+forwardGemini[\s\S]{0,400}gemini-2\.5-flash-lite/.test(workerSrcV64), 'forwardGemini must NOT default to gemini-2.5-flash-lite');
     assert.ok(/function\s+forwardGemini[\s\S]{0,400}gemini-3\.5-flash-lite/.test(workerSrcV64), 'forwardGemini must default to gemini-3.5-flash-lite');
 
@@ -1635,7 +1635,7 @@ async function runVerificationSuite() {
         GROQ_API_KEY: 'gsk_gw_mock64',
         OPENROUTER_API_KEY: 'sk-or-v1-mock64'
       };
-      // Groq gpt-oss-20b in jsonMode -> max_tokens >= 4096, response_format omitted
+      // Groq gpt-oss-20b in jsonMode -> max_tokens capped at 2048 (v6.6 TPM guard), response_format omitted
       await cfWorker64.fetch(
         new Request('https://gw.example.com/api/ai', {
           method: 'POST',
@@ -1664,7 +1664,7 @@ async function runVerificationSuite() {
       );
       const orWorkerJson = await orWorkerRes.json();
       assert.strictEqual(orWorkerJson.text, '{"fromReasoning":true}');
-      assert.strictEqual(workerOutBodies[0].body.max_tokens, 4096);
+      assert.strictEqual(workerOutBodies[0].body.max_tokens, 2048);
       assert.strictEqual('response_format' in workerOutBodies[0].body, false, 'Worker forwardGroq must omit response_format for gpt-oss-20b');
       assert.strictEqual(workerOutBodies[1].body.max_tokens, 4096);
       assert.deepStrictEqual(workerOutBodies[1].body.response_format, { type: 'json_object' });
@@ -1781,7 +1781,7 @@ async function runVerificationSuite() {
     assert.strictEqual(X.evaluateJournalLocally('חובה ציוד ומחשבים 3000 זכות קופה 3000', sampleJournalBlock.expected_rows), true);
     assert.strictEqual(X.evaluateJournalLocally('חובה הוצאות חשמל 500', sampleJournalBlock.expected_rows), false);
 
-    // 12B: Cloudflare Worker v6.5 accepts type === 'feedback' and exposes /health version '6.5'
+    // 12B: Cloudflare Worker v6.6 accepts type === 'feedback' and exposes /health version '6.6'
     const workerSrcV65 = readRepoFile('cloud/cloudflare_worker.js');
     const workerUri65 = 'data:text/javascript;base64,' + Buffer.from(workerSrcV65, 'utf8').toString('base64');
     const { default: cfWorker65 } = await import(workerUri65);
@@ -1801,7 +1801,7 @@ async function runVerificationSuite() {
         workerEnv65
       );
       const health65Json = await health65.json();
-      assert.strictEqual(health65Json.version, '6.5', 'Worker /health version must be 6.5');
+      assert.strictEqual(health65Json.version, '6.6', 'Worker /health version must be 6.6');
 
       const fbRes = await cfWorker65.fetch(
         new Request('https://gw.example.com/api/notify', {
@@ -2374,14 +2374,297 @@ async function runVerificationSuite() {
     results.push('[Gate 15 - v6.6.2 Spreadsheet / Adjusted-Balance Multiple-Choice Conversion] PASSED');
   }
 
+  // =========================================================================
+  // [Gate 16 - v6.6.3 Backend Groq 20B TPM Cap & Feedback Screenshot Attachment]
+  // =========================================================================
+  {
+    const workerSrc66 = readRepoFile('cloud/cloudflare_worker.js');
+    const workerUri66 = 'data:text/javascript;base64,' + Buffer.from(workerSrc66, 'utf8').toString('base64');
+    const { default: cfWorker66 } = await import(workerUri66);
+    const prevFetch66 = globalThis.fetch;
+
+    const capturedGroqBodies = [];
+    const capturedWebhookPayloads = [];
+    globalThis.fetch = async (url, init = {}) => {
+      const urlStr = String(url);
+      if (urlStr.includes('api.groq.com')) {
+        capturedGroqBodies.push(JSON.parse(init.body || '{}'));
+        return new Response(
+          JSON.stringify({ choices: [{ message: { content: '{"ok":true}' } }] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (urlStr.includes('script.google.com')) {
+        capturedWebhookPayloads.push(JSON.parse(init.body || '{}'));
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      throw new Error(`Unexpected fetch in Gate 16: ${urlStr}`);
+    };
+
+    try {
+      const workerEnv66 = {
+        GROQ_API_KEY: 'gsk_mock_worker_66',
+        EMAIL_WEBHOOK_URL: 'https://script.google.com/macros/s/mock66/exec',
+        WEBHOOK_SECRET: 'mock-secret-66'
+      };
+
+      // 16A: forwardGroq caps max_tokens <= 2048 & within 7200 TPM budget for openai/gpt-oss-20b
+      const largePrompt = 'שאלה חשבונאית מפורטת '.repeat(800); // ~18,400 chars -> ~6,150+ est prompt tokens
+      const groq20bLargeRes = await cfWorker66.fetch(
+        new Request('https://gw.example.com/api/ai', {
+          method: 'POST',
+          headers: { Origin: 'https://oshrikat.github.io', 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            provider: 'groq',
+            model: 'openai/gpt-oss-20b',
+            prompt: largePrompt,
+            options: { jsonMode: true, maxTokens: 8192 }
+          })
+        }),
+        workerEnv66
+      );
+      assert.strictEqual(groq20bLargeRes.status, 200, 'Worker /api/ai gpt-oss-20b large prompt must succeed');
+      const body20bLarge = capturedGroqBodies[0];
+      const sysLen = body20bLarge.messages[0].content.length;
+      const estPrompt20b = Math.ceil((sysLen + largePrompt.length) / 3);
+      assert.ok(body20bLarge.max_tokens <= 2048, `gpt-oss-20b max_tokens must be <= 2048, got ${body20bLarge.max_tokens}`);
+      assert.ok(
+        body20bLarge.max_tokens <= Math.max(512, 7200 - estPrompt20b),
+        `gpt-oss-20b max_tokens (${body20bLarge.max_tokens}) must fit within 7200 TPM budget (estPrompt=${estPrompt20b})`
+      );
+
+      // Small prompt on gpt-oss-20b with jsonMode + maxTokens 8192 still caps at 2048
+      const groq20bSmallRes = await cfWorker66.fetch(
+        new Request('https://gw.example.com/api/ai', {
+          method: 'POST',
+          headers: { Origin: 'https://oshrikat.github.io', 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            provider: 'groq',
+            model: 'openai/gpt-oss-20b',
+            prompt: 'בדיקה קצרה',
+            options: { jsonMode: true, maxTokens: 8192 }
+          })
+        }),
+        workerEnv66
+      );
+      assert.strictEqual(groq20bSmallRes.status, 200);
+      assert.strictEqual(capturedGroqBodies[1].max_tokens, 2048, 'gpt-oss-20b small prompt must cap max_tokens at 2048');
+
+      // gpt-oss-120b keeps cap at 4096
+      const groq120bRes = await cfWorker66.fetch(
+        new Request('https://gw.example.com/api/ai', {
+          method: 'POST',
+          headers: { Origin: 'https://oshrikat.github.io', 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            provider: 'groq',
+            model: 'openai/gpt-oss-120b',
+            prompt: 'בדיקה ל-120b',
+            options: { jsonMode: true, maxTokens: 8192 }
+          })
+        }),
+        workerEnv66
+      );
+      assert.strictEqual(groq120bRes.status, 200);
+      assert.strictEqual(capturedGroqBodies[2].max_tokens, 4096, 'gpt-oss-120b must remain capped at 4096');
+
+      // 16B: Worker /api/notify feedback attachment validation & forwarding
+      const validPngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
+      const validAttachRes = await cfWorker66.fetch(
+        new Request('https://gw.example.com/api/notify', {
+          method: 'POST',
+          headers: { Origin: 'https://oshrikat.github.io', 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            type: 'feedback',
+            title: 'משוב עם צילום מסך',
+            details: { category: 'תקלה', message: 'מצורף צילום מסך' },
+            attachment: {
+              mimeType: 'image/png',
+              base64: `data:image/png;base64,${validPngBase64}`,
+              filename: '../../my screenshot?.png'
+            }
+          })
+        }),
+        workerEnv66
+      );
+      assert.strictEqual(validAttachRes.status, 200, 'Valid PNG attachment on feedback must return 200');
+      assert.strictEqual(capturedWebhookPayloads.length, 1);
+      assert.deepStrictEqual(capturedWebhookPayloads[0].attachment, {
+        mimeType: 'image/png',
+        base64: validPngBase64,
+        filename: 'my_screenshot_.png'
+      });
+
+      // Unsupported MIME rejected with 400 and not forwarded
+      const badMimeRes = await cfWorker66.fetch(
+        new Request('https://gw.example.com/api/notify', {
+          method: 'POST',
+          headers: { Origin: 'https://oshrikat.github.io', 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            type: 'feedback',
+            title: 'קובץ לא נתמך',
+            attachment: { mimeType: 'application/pdf', base64: 'JVBERi0xLjQK', filename: 'doc.pdf' }
+          })
+        }),
+        workerEnv66
+      );
+      assert.strictEqual(badMimeRes.status, 400, 'Unsupported MIME attachment must return 400');
+      assert.strictEqual(capturedWebhookPayloads.length, 1, 'Rejected MIME must not call webhook');
+
+      // Oversized base64 (> 2,000,000 chars) rejected with 400 and not forwarded
+      const oversizedRes = await cfWorker66.fetch(
+        new Request('https://gw.example.com/api/notify', {
+          method: 'POST',
+          headers: { Origin: 'https://oshrikat.github.io', 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            type: 'feedback',
+            title: 'קובץ גדול מדי',
+            attachment: { mimeType: 'image/jpeg', base64: 'A'.repeat(2000001), filename: 'huge.jpg' }
+          })
+        }),
+        workerEnv66
+      );
+      assert.strictEqual(oversizedRes.status, 400, 'Oversized base64 attachment must return 400');
+      assert.strictEqual(capturedWebhookPayloads.length, 1, 'Oversized attachment must not call webhook');
+
+      // No attachment still succeeds and omits attachment field
+      const plainFbRes = await cfWorker66.fetch(
+        new Request('https://gw.example.com/api/notify', {
+          method: 'POST',
+          headers: { Origin: 'https://oshrikat.github.io', 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            type: 'feedback',
+            title: 'משוב ללא צילום',
+            details: { category: 'כללי', message: 'הכל עובד מעולה' }
+          })
+        }),
+        workerEnv66
+      );
+      assert.strictEqual(plainFbRes.status, 200, 'Feedback without attachment must return 200');
+      assert.strictEqual(capturedWebhookPayloads.length, 2);
+      assert.strictEqual('attachment' in capturedWebhookPayloads[1], false, 'attachment field must be omitted when not provided');
+    } finally {
+      globalThis.fetch = prevFetch66;
+    }
+
+    // 16C: Google Apps Script v6.6 attachment decoding, fallback on error & plain feedback
+    const gasSrc66 = readRepoFile('cloud/google_apps_script_mail.gs');
+    assert.ok(gasSrc66.includes('(v6.6)'), 'GAS header comment must reflect v6.6');
+
+    function createGasSandbox({ throwOnDecode = false } = {}) {
+      const sentEmails = [];
+      const gasSandbox = {
+        PropertiesService: {
+          getScriptProperties() {
+            return {
+              getProperty(k) {
+                if (k === 'WEBHOOK_SECRET') return 'mock-secret-66';
+                if (k === 'ADMIN_EMAIL') return 'admin@example.com';
+                return '';
+              }
+            };
+          }
+        },
+        ContentService: {
+          MimeType: { JSON: 'application/json' },
+          createTextOutput(txt) {
+            return {
+              txt,
+              setMimeType() { return { txt }; }
+            };
+          }
+        },
+        Utilities: {
+          base64Decode(b64) {
+            if (throwOnDecode) throw new Error('Simulated base64 decode failure');
+            return Array.from(Buffer.from(b64, 'base64'));
+          },
+          newBlob(bytes, mimeType, filename) {
+            return { bytes, mimeType, filename, _isBlob: true };
+          }
+        },
+        MailApp: {
+          sendEmail(to, subject, body, options) {
+            sentEmails.push({ to, subject, body, options });
+          }
+        }
+      };
+      vm.createContext(gasSandbox);
+      vm.runInContext(gasSrc66, gasSandbox, { filename: 'cloud/google_apps_script_mail.gs' });
+      return { gasSandbox, sentEmails };
+    }
+
+    const validPng66 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
+    const gasAttachCase = createGasSandbox();
+    const gasAttachOut = gasAttachCase.gasSandbox.doPost({
+      postData: {
+        contents: JSON.stringify({
+          secret: 'mock-secret-66',
+          type: 'feedback',
+          title: 'משוב עם תמונה',
+          timestamp: '2026-12-26T18:00:00Z',
+          pageContext: { track: 'accounting', view: 'view-unit', unitTitle: 'יחידה 3' },
+          details: { category: 'תקלה', message: 'הנה צילום של השאלה' },
+          attachment: { mimeType: 'image/png', base64: validPng66, filename: 'screen-bug.png' }
+        })
+      }
+    });
+    assert.strictEqual(JSON.parse(gasAttachOut.txt).ok, true);
+    assert.strictEqual(gasAttachCase.sentEmails.length, 1);
+    assert.ok(gasAttachCase.sentEmails[0].body.includes('screen-bug.png'), 'Email body must note attached filename');
+    assert.ok(
+      gasAttachCase.sentEmails[0].options && Array.isArray(gasAttachCase.sentEmails[0].options.attachments) && gasAttachCase.sentEmails[0].options.attachments.length === 1,
+      'GAS must pass attachments array with blob to MailApp.sendEmail'
+    );
+    assert.strictEqual(gasAttachCase.sentEmails[0].options.attachments[0].mimeType, 'image/png');
+    assert.strictEqual(gasAttachCase.sentEmails[0].options.attachments[0].filename, 'screen-bug.png');
+
+    // Fallback when Utilities.base64Decode throws
+    const gasFallbackCase = createGasSandbox({ throwOnDecode: true });
+    const gasFallbackOut = gasFallbackCase.gasSandbox.doPost({
+      postData: {
+        contents: JSON.stringify({
+          secret: 'mock-secret-66',
+          type: 'feedback',
+          title: 'משוב עם פענוח שבור',
+          details: { category: 'תקלה', message: 'התוכן חשוב מאוד' },
+          attachment: { mimeType: 'image/jpeg', base64: 'YWJj', filename: 'broken.jpg' }
+        })
+      }
+    });
+    assert.strictEqual(JSON.parse(gasFallbackOut.txt).ok, true, 'Decode failure must still return ok: true');
+    assert.strictEqual(gasFallbackCase.sentEmails.length, 1);
+    assert.strictEqual(gasFallbackCase.sentEmails[0].options, undefined, 'Fallback email must not pass options.attachments');
+    assert.ok(gasFallbackCase.sentEmails[0].body.includes('התוכן חשוב מאוד'), 'Fallback email must preserve learner feedback');
+    assert.ok(gasFallbackCase.sentEmails[0].body.includes('לא ניתן היה לפענח'), 'Fallback email must note decode failure');
+
+    // Plain feedback without attachment remains identical (3-arg MailApp.sendEmail)
+    const gasPlainCase = createGasSandbox();
+    const gasPlainOut = gasPlainCase.gasSandbox.doPost({
+      postData: {
+        contents: JSON.stringify({
+          secret: 'mock-secret-66',
+          type: 'feedback',
+          title: 'משוב רגיל',
+          details: { category: 'כללי', message: 'טקסט בלבד' }
+        })
+      }
+    });
+    assert.strictEqual(JSON.parse(gasPlainOut.txt).ok, true);
+    assert.strictEqual(gasPlainCase.sentEmails.length, 1);
+    assert.strictEqual(gasPlainCase.sentEmails[0].options, undefined, 'Plain feedback must use 3-arg MailApp.sendEmail');
+    assert.ok(!gasPlainCase.sentEmails[0].body.includes('צילום מסך'), 'Plain feedback body must not mention attachment');
+
+    results.push('[Gate 16 - v6.6.3 Backend Groq 20B TPM Cap & Feedback Screenshot Attachment] PASSED');
+  }
+
   console.log('================================================================');
-  console.log('v6.6.2 FULL SELF-HEALING AUDIT & E2E VERIFICATION SUITE');
+  console.log('v6.6.3 FULL SELF-HEALING AUDIT & E2E VERIFICATION SUITE');
   console.log('================================================================');
   for (const line of results) {
     console.log('✅ ' + line);
   }
   console.log('----------------------------------------------------------------');
-  console.log(`TOTAL: ${results.length}/15 AUDIT GATES PASSED (100%)`);
+  console.log(`TOTAL: ${results.length}/16 AUDIT GATES PASSED (100%)`);
   console.log('================================================================');
 }
 

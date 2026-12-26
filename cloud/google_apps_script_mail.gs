@@ -1,5 +1,5 @@
 /**
- * Google Apps Script — Silent Gmail Notifier Webhook (v6.0)
+ * Google Apps Script — Silent Gmail Notifier Webhook (v6.6)
  * Script Properties MUST be configured in Project Settings -> Script Properties:
  *   - WEBHOOK_SECRET: Shared secret matching Cloudflare Worker `WEBHOOK_SECRET`
  *   - ADMIN_EMAIL:    Recipient email address for achievement & alert digests
@@ -84,6 +84,8 @@ function doPost(e) {
     'זמן: ' + cleanTimestamp
   ];
 
+  var attachmentBlob = null;
+
   if (eventType === 'feedback') {
     var detailsObj = (payload.details && typeof payload.details === 'object') ? payload.details : {};
     var ctxObj = (payload.pageContext && typeof payload.pageContext === 'object') ? payload.pageContext : {};
@@ -105,6 +107,37 @@ function doPost(e) {
       '- יחידה / שקופית: ' + fbUnitOrSlide,
       cleanContext
     ]);
+
+    if (payload.attachment && typeof payload.attachment === 'object') {
+      var attObj = payload.attachment;
+      var safeMime = String(attObj.mimeType || '').trim().toLowerCase();
+      var rawBase64 = String(attObj.base64 || '').trim();
+      var prefixMatch = rawBase64.match(/^data:([^;,]+);base64,([\s\S]*)$/i);
+      if (prefixMatch) {
+        if (!safeMime) {
+          safeMime = String(prefixMatch[1] || '').trim().toLowerCase();
+        }
+        rawBase64 = prefixMatch[2];
+      }
+      var cleanBase64 = rawBase64.replace(/\s+/g, '');
+      var rawFilename = String(attObj.filename || '').trim();
+      var baseFilename = rawFilename.split(/[\\/]/).pop() || '';
+      var safeFilename = baseFilename
+        .replace(/[^A-Za-z0-9._-]/g, '_')
+        .replace(/^\.+/, '')
+        .slice(0, 80) || 'feedback-screenshot.jpg';
+
+      if (/^image\/(jpeg|png|webp)$/.test(safeMime) && cleanBase64) {
+        try {
+          var bytes = Utilities.base64Decode(cleanBase64);
+          attachmentBlob = Utilities.newBlob(bytes, safeMime, safeFilename);
+          bodyLines.push('', 'צילום מסך מצורף: ' + safeFilename);
+        } catch (attachErr) {
+          attachmentBlob = null;
+          bodyLines.push('', 'הערה: צורף צילום מסך (' + safeFilename + ') אך לא ניתן היה לפענח אותו.');
+        }
+      }
+    }
   } else {
     bodyLines = bodyLines.concat([
       '',
@@ -119,7 +152,11 @@ function doPost(e) {
   var body = bodyLines.join('\n');
 
   try {
-    MailApp.sendEmail(adminEmail, subject, body);
+    if (attachmentBlob) {
+      MailApp.sendEmail(adminEmail, subject, body, { attachments: [attachmentBlob] });
+    } else {
+      MailApp.sendEmail(adminEmail, subject, body);
+    }
     return createJsonResponse_({ ok: true });
   } catch (mailErr) {
     return createJsonResponse_({

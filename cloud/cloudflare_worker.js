@@ -1,6 +1,6 @@
 // @ts-nocheck
 /**
- * Cloudflare Worker — Adaptive Learning Gateway & Silent Notification Proxy (v6.0)
+ * Cloudflare Worker — Adaptive Learning Gateway & Silent Notification Proxy (v6.6)
  * Secrets MUST be configured via Worker environment variables (`wrangler secret put`):
  *   - GEMINI_API_KEY
  *   - GROQ_API_KEY
@@ -239,9 +239,10 @@ async function forwardGroq({ env, model, prompt, options = {} }) {
     activeModel = 'qwen/qwen3.8-27b';
   }
 
-  let userContent = String(prompt || '');
+  const promptText = String(prompt || '');
+  let userContent = promptText;
   if (hasVision) {
-    userContent = [{ type: 'text', text: String(prompt || '') }];
+    userContent = [{ type: 'text', text: promptText }];
     for (const img of validImages) {
       userContent.push({ type: 'image_url', image_url: { url: img.dataUrl } });
     }
@@ -250,7 +251,13 @@ async function forwardGroq({ env, model, prompt, options = {} }) {
   const systemContent = String(options.systemInstruction || DEFAULT_HEBREW_SYSTEM_GUARD);
   const baseTokens = Number(options.maxTokens) || 1500;
   const requestedTokens = options.jsonMode ? Math.max(baseTokens, 4096) : baseTokens;
-  const maxTokens = hasVision ? Math.min(requestedTokens, 4096) : requestedTokens;
+  let maxTokens = hasVision ? Math.min(requestedTokens, 4096) : requestedTokens;
+  if (/gpt-oss-20b/i.test(activeModel)) {
+    const estimatedPromptTokens = Math.ceil((systemContent.length + promptText.length) / 3);
+    maxTokens = Math.max(512, Math.min(maxTokens, 2048, 7200 - estimatedPromptTokens));
+  } else if (/gpt-oss-120b/i.test(activeModel)) {
+    maxTokens = Math.min(maxTokens, 4096);
+  }
 
   const body = {
     model: activeModel,
@@ -409,6 +416,81 @@ async function handleAiRoute(request, env, origin) {
   }
 }
 
+const ALLOWED_FEEDBACK_IMAGE_MIMES = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp'
+]);
+const MAX_FEEDBACK_ATTACHMENT_BASE64_LEN = 2000000;
+const MAX_FEEDBACK_FILENAME_LEN = 80;
+
+function sanitizeFeedbackAttachment(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, error: 'Invalid feedback attachment object' };
+  }
+
+  let mimeType = typeof raw.mimeType === 'string' ? raw.mimeType.trim().toLowerCase() : '';
+  let rawBase64 = '';
+
+  if (typeof raw.dataUrl === 'string' && raw.dataUrl.trim()) {
+    const dataUrlMatch = raw.dataUrl.trim().match(/^data:([^;,]+);base64,([\s\S]*)$/i);
+    if (!dataUrlMatch) {
+      return { ok: false, error: 'Invalid attachment dataUrl format' };
+    }
+    if (!mimeType) {
+      mimeType = String(dataUrlMatch[1] || '').trim().toLowerCase();
+    }
+    rawBase64 = dataUrlMatch[2];
+  } else if (typeof raw.base64 === 'string') {
+    rawBase64 = raw.base64;
+  } else {
+    return { ok: false, error: 'Attachment base64 or dataUrl is required' };
+  }
+
+  const prefixMatch = String(rawBase64).trim().match(/^data:([^;,]+);base64,([\s\S]*)$/i);
+  if (prefixMatch) {
+    if (!mimeType) {
+      mimeType = String(prefixMatch[1] || '').trim().toLowerCase();
+    }
+    rawBase64 = prefixMatch[2];
+  }
+
+  if (!ALLOWED_FEEDBACK_IMAGE_MIMES.has(mimeType)) {
+    return {
+      ok: false,
+      error: 'Unsupported attachment MIME type. Allowed: image/jpeg, image/png, image/webp'
+    };
+  }
+
+  const cleanBase64 = String(rawBase64 || '').replace(/\s+/g, '');
+  if (!cleanBase64) {
+    return { ok: false, error: 'Attachment base64 data is empty' };
+  }
+  if (cleanBase64.length > MAX_FEEDBACK_ATTACHMENT_BASE64_LEN) {
+    return { ok: false, error: 'Attachment exceeds maximum allowed size (2000000 base64 chars)' };
+  }
+  if (cleanBase64.length % 4 === 1 || !/^[A-Za-z0-9+/]+={0,2}$/.test(cleanBase64)) {
+    return { ok: false, error: 'Attachment contains invalid base64 characters' };
+  }
+
+  const rawName = String(raw.filename || '').trim();
+  const baseName = rawName.split(/[\\/]/).pop() || '';
+  const cleanedName = baseName
+    .replace(/[^A-Za-z0-9._-]/g, '_')
+    .replace(/^\.+/, '')
+    .slice(0, MAX_FEEDBACK_FILENAME_LEN);
+  const safeFilename = cleanedName || 'feedback-screenshot.jpg';
+
+  return {
+    ok: true,
+    attachment: {
+      mimeType,
+      base64: cleanBase64,
+      filename: safeFilename
+    }
+  };
+}
+
 async function handleNotifyRoute(request, env, origin) {
   const webhookUrl = String(env.EMAIL_WEBHOOK_URL || '').trim();
   const webhookSecret = String(env.WEBHOOK_SECRET || '').trim();
@@ -449,6 +531,14 @@ async function handleNotifyRoute(request, env, origin) {
     pageContext: redactSecretsDeep(payload?.pageContext ?? ''),
     secret: webhookSecret
   };
+
+  if (type === 'feedback' && payload?.attachment !== undefined && payload?.attachment !== null) {
+    const attachmentResult = sanitizeFeedbackAttachment(payload.attachment);
+    if (!attachmentResult.ok) {
+      return jsonResponse({ ok: false, status: 400, error: attachmentResult.error }, 400, origin);
+    }
+    sanitizedNotification.attachment = attachmentResult.attachment;
+  }
 
   try {
     const res = await fetch(webhookUrl, {
@@ -537,7 +627,7 @@ export default {
         {
           ok: true,
           service: 'adaptive-learning-gateway',
-          version: '6.5',
+          version: '6.6',
           providers: {
             gemini: Boolean(env.GEMINI_API_KEY),
             groq: Boolean(env.GROQ_API_KEY),
