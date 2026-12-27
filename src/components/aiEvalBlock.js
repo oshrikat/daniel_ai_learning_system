@@ -1,5 +1,6 @@
 /**
  * AI Eval Block Component - Adaptive AI Learning System
+ * Updated: 2026-12-27 19:57
  */
 
 /**
@@ -50,19 +51,22 @@ function renderAiEvalBlock(container, block) {
       fbResult.style.cssText = 'display: block;';
       fbResult.innerHTML = '<p>מאמן ה-AI מעבד את התשובה שלך... 🤖</p>';
 
-      const evalPrompt = `אתה מאמן למידה פדגוגי, חם ומדויק ללמידה מותאמת.
-השאלה שנשאלה: "${block.question_title}"
-תשובת הלומד: "${text}"
-מושג הליבה והתשובה הנדרשת: "${block.rubric_for_ai?.core_concept || ''}"
-כללי הערכה: ${JSON.stringify(block.rubric_for_ai?.evaluation_rules || [])}
+      const evalPrompt = `You are a warm, accurate adaptive-learning pedagogical coach.
+Question asked: "${block.question_title}"
+Learner answer: "${text}"
+Core concept and expected answer: "${block.rubric_for_ai?.core_concept || ''}"
+Evaluation rules: ${JSON.stringify(block.rubric_for_ai?.evaluation_rules || [])}
 
-עליך להעריך באמת האם תשובת הלומד נכונה ומדויקת לפי מושג הליבה, או שהיא שגויה / חלקית / לא מדויקת (ענה בגוף שני בלבד וללא שמות פרטיים קשיחים).
-החזר אך ורק אובייקט JSON תקני (ללא markdown וללא טקסט מחוץ ל-JSON) במבנה הבא:
+ACCOUNTING ANCHORS: Where relevant, verify exact Israeli bookkeeping terms: Debit (חובה), Credit (זכות), Journal Entry (פקודת יומן), VAT (מע"מ).
+LANGUAGE RULE: All learner-facing output ("opening_quote", "explanation", "next_step_or_recap") MUST be in 100% natural, grammatically correct Israeli Hebrew, addressing the learner in second person with ZERO hardcoded personal names.
+
+Honestly evaluate whether the learner's answer is accurate according to the core concept, or incorrect/partial/imprecise.
+Return ONLY a valid JSON object (no markdown, no text outside JSON):
 {
   "is_accurate": true,
-  "opening_quote": "משפט פתיחה חם ומכבד שמצטט ישירות מילים מתוך מה שהלומד כתב",
-  "explanation": "אם is_accurate הוא false: הסבר ברור ופשוט למה התשובה עדיין לא מדויקת ומה התבלבל. אם is_accurate הוא true: חיזוק ממוקד שמסביר למה ההיגיון מדויק.",
-  "next_step_or_recap": "אם is_accurate הוא false: רמז מכוון ושאלה מנחה שמזמינה לנסות שוב. אם is_accurate הוא true: סיכום קצר ומזוקק (משפט אחד) של הכלל שלמדנו."
+  "opening_quote": "Warm, respectful opening sentence in Israeli Hebrew quoting words directly from the learner's answer",
+  "explanation": "If is_accurate is false: clear, simple explanation of why it is not yet accurate and what was mixed up. If true: focused reinforcement explaining why the logic is accurate.",
+  "next_step_or_recap": "If is_accurate is false: guiding hint and short question inviting another try. If true: crisp one-sentence recap of the rule learned."
 }`;
 
       let raw = '';

@@ -1,3 +1,8 @@
+/**
+ * Groq / Grok API Service (Tier 2 Fast Primary for Text & Socratic Tutor)
+ * Updated: 2026-12-27 19:57
+ */
+
 const GROQ_RETIRED_MODEL_SET = new Set([
   'meta-llama/llama-4-scout-17b-16e-instruct',
   'qwen/qwen3-32b',
@@ -63,7 +68,7 @@ async function callGrokAPI(apiKey, prompt, explicitModel = '', options = {}) {
     });
   }
 
-  const hebrewSystemGuard = options.systemInstruction || 'ענה אך ורק בעברית תקנית, ברורה ושלמה. אל תשתמש בשום מילה בערבית או בשפה זרה, ואל תקטע משפטים באמצע.';
+  const hebrewSystemGuard = options.systemInstruction || 'Respond exclusively in 100% natural, grammatically correct Israeli Hebrew, addressing the learner in second person with ZERO hardcoded personal names. Do not use Arabic or foreign words, and never cut sentences short.';
   const messages = [
     { role: 'system', content: hebrewSystemGuard },
     { role: 'user', content: userContent }

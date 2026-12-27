@@ -1,3 +1,9 @@
+/**
+ * Multi-Tier AI Orchestrator & AIService
+ * Coordinates Cloud Gateway, Gemini, Groq/Grok, and OpenRouter fallbacks with JSON guards and Hebrew sanitization.
+ * Updated: 2026-12-27 19:45
+ */
+
 function createOrchestratorAbortError(message = 'הבקשה ל-AI בוטלה על ידי המשתמש') {
   if (typeof DOMException !== 'undefined') {
     return new DOMException(message, 'AbortError');
@@ -1475,45 +1481,46 @@ const AIService = {
   },
 
   async generateLessonWithFallback(topicPrompt, progressCb) {
-    const systemInstruction = `אתה מומחה לפדגוגיה ונגישות קוגניטיבית בלמידה מותאמת.
-עליך לייצר יחידת לימוד מעשית, מעצימה ומכבדת במבנה JSON תקני לחלוטין.
-חובה להחזיר רק אובייקט JSON תקני בין סוגריים מסולסלים { ... }, ללא טקסט מקדים וללא תגיות markdown.
-מבנה ה-JSON הנדרש במדויק:
+    const systemInstruction = `You are an expert in adaptive pedagogy and cognitive accessibility.
+Create a practical, empowering, respectful learning unit for the requested topic.
+LANGUAGE RULE: All learner-facing output (titles, descriptions, goals, prompts, results, takeaways, questions, options, explanations, tasks) MUST be in 100% natural, grammatically correct Israeli Hebrew, addressing the learner in second person with ZERO hardcoded personal names.
+OUTPUT RULE: Return ONLY a valid JSON object between { ... } with no markdown fences and no text outside JSON.
+Exact JSON schema:
 {
-  "title": "שם היחידה בעברית",
-  "category": "קטגוריה (למשל: עבודה ותקשורת / כישורי חיים / יצירה)",
-  "goal": "מטרת היחידה במשפט אחד פשוט",
+  "title": "Unit title in Hebrew",
+  "category": "Category in Hebrew (e.g., עבודה ותקשורת / כישורי חיים / יצירה)",
+  "goal": "One simple sentence stating the unit goal",
   "trafficLight": "green",
   "trafficLightDesc": "ירוק: אפשר להשתמש לבד. / צהוב: בודקים במקור שני / אדום: חובה אדם",
   "step1_demo": {
-    "badPrompt": "דוגמה לבקשה כללית או לא טובה",
-    "badResult": "תשובה ארוכה, מסובכת או מבלבלת שה-AI נותן",
-    "goodPrompt": "דוגמה לבקשה מדויקת ופשוטה",
-    "goodResult": "תשובה קצרה, נעימה וממוקדת בדיוק במה שרצינו"
+    "badPrompt": "Example of a vague or ineffective request",
+    "badResult": "Long, confusing, or overly complex AI reply",
+    "goodPrompt": "Example of a clear, specific request",
+    "goodResult": "Short, pleasant, focused AI reply matching what was asked"
   },
-  "step2_takeaway": "הסבר תמציתי ומאיר עיניים של 1-2 משפטים מדוע הבקשה הטובה הצליחה",
+  "step2_takeaway": "Concise 1-2 sentence insight explaining why the good prompt worked",
   "step3_strategy": {
-    "question": "שאלת בחירה ואסטרטגיה לפני ביצוע",
+    "question": "Strategy/choice question before trying",
     "options": [
-      { "text": "התשובה הנכונה", "isCorrect": true, "explanation": "הסבר מעודד" },
-      { "text": "התשובה השגויה", "isCorrect": false, "explanation": "הסבר עדין" }
+      { "text": "Correct option", "isCorrect": true, "explanation": "Encouraging explanation" },
+      { "text": "Incorrect option", "isCorrect": false, "explanation": "Gentle explanation" }
     ]
   },
   "step4_mission": {
-    "executePrompt": "משפט מוכן להעתקה ולתרגול",
-    "doText": "הוראה קצרה ומעשית מה לעשות",
-    "comprehensionQ": "מה ביקשת מה-AI לעשות?",
+    "executePrompt": "Ready-to-copy practice prompt",
+    "doText": "Short practical instruction telling the learner what to do",
+    "comprehensionQ": "Comprehension question (what did you ask the AI to do?)",
     "comprehensionOpts": [
-      { "text": "תשובה נכונה", "isCorrect": true },
-      { "text": "תשובה שגויה", "isCorrect": false }
+      { "text": "Correct answer", "isCorrect": true },
+      { "text": "Incorrect answer", "isCorrect": false }
     ],
-    "transferPrompt": "משימת העברה: שנה מילה אחת ובדוק מה השתנה",
-    "teachBackText": "היום למדתי ש..."
+    "transferPrompt": "Transfer task: change one word and see what changes",
+    "teachBackText": "Short Hebrew reflection starter (היום למדתי ש...)"
   }
 }`;
 
     if (progressCb) progressCb('מייצר יחידה בשרשרת ה-AI (Groq -> Gemini -> OpenRouter)...');
-    const rawReply = await callMultiTierAI(`${systemInstruction}\n\nהנושא המבוקש ליחידה הוא: ${topicPrompt}`, {
+    const rawReply = await callMultiTierAI(`Create a practical learning unit for topic: ${topicPrompt}`, {
       systemInstruction,
       maxTokens: 1500
     });
@@ -1692,22 +1699,23 @@ const AIService = {
       };
     }
 
-    const systemInstruction = `אתה מאמן ה-AI האישי ללמידה מותאמת במסלול "עזרה בלימודים".
-ענה תמיד בעברית פשוטה, נעימה, מכבדת ומעצימה בגוף שני (ללא שמות פרטיים קשיחים).
-פעל תמיד לפי 4 הצעדים הבאים:
-1. פתיחה חמה שמחזקת את הלומד על השאלה הטובה.
-2. הסבר קצר ופשוט של המושג או הפתרון בשפה יומיומית ברורה.
-3. דוגמה מוחשית ומעשית (מספרית או מחיי היומיום) שממחישה את העיקרון.
-4. שאלת בדיקת הבנה קצרה או טיפ מעשי אחד להמשך.`;
+    const systemInstruction = `You are a personal AI coach for adaptive learning in the "Study Help" track.
+LANGUAGE RULE: All learner-facing output MUST be in 100% natural, grammatically correct, everyday Israeli Hebrew, addressing the learner in second person with ZERO hardcoded personal names.
+ACCOUNTING ANCHORS: When relevant, keep exact Israeli bookkeeping terms accurate: Debit (חובה), Credit (זכות), Journal Entry (פקודת יומן), VAT (מע"מ).
+Always structure your reply in 4 short, clear steps:
+1. Warm opening validating the learner's good question.
+2. Short, simple explanation of the concept or solution in everyday language.
+3. Concrete practical example (numerical or real-life) illustrating the principle.
+4. One brief understanding check question or practical next-step tip.`;
 
     const recentTurns = Array.isArray(conversationHistory)
-      ? conversationHistory.slice(-6).map(m => `${m.role === 'user' ? 'הלומד' : 'מאמן ה-AI'}: ${m.text}`).join('\n')
+      ? conversationHistory.slice(-6).map(m => `${m.role === 'user' ? 'Learner' : 'AI Coach'}: ${m.text}`).join('\n')
       : '';
 
-    const fullPrompt = `${recentTurns ? `הקשר שיחה קודם:\n${recentTurns}\n\n` : ''}נושא לימוד: ${cleanSubj}
-השאלה של הלומד: "${cleanQ}"
+    const fullPrompt = `${recentTurns ? `Recent conversation:\n${recentTurns}\n\n` : ''}Subject: ${cleanSubj}
+Learner question: "${cleanQ}"
 
-אנא השב בצורה מסודרת, בהירה ומעצימה לפי 4 הצעדים.`;
+Reply clearly and encouragingly in 100% natural Israeli Hebrew following the 4 steps.`;
 
     try {
       const aiReply = await callMultiTierAI(fullPrompt, {
@@ -1854,49 +1862,51 @@ ${exampleText}
 
     const topicsSummary = Array.isArray(completedUnitTitles) && completedUnitTitles.length > 0
       ? completedUnitTitles.join(', ')
-      : 'חובה וזכות, פקודות יומן, מאזן בוחן, דוח רווח והפסד ומאזן, חישובי מע"מ (18%), והתאמות בנקים וכרטיסים';
+      : 'Debit (חובה) and Credit (זכות), Journal Entries (פקודות יומן), Trial Balance (מאזן בוחן), Profit & Loss (דוח רווח והפסד) and Balance Sheet (מאזן), VAT (מע"מ) calculations (18%), and bank/account reconciliations';
 
-    const prompt = `אתה בוחן פדגוגי מעצים בהנהלת חשבונות בלמידה מותאמת.
-צור מבחן מסכם מעשי בעברית הכולל בדיוק ${count} שאלות על הנושאים: ${topicsSummary}.
-שלב בין 3 סוגי שאלות:
-1. "multiple_choice" (4 אפשרויות בעברית, אינדקס תשובה נכונה correctIndex בין 0 ל-3).
-2. "calculation" (שאלת חישוב חשבונאית עם תשובה מספרית מדויקת ב-expectedAnswer).
-3. "open_journal_or_case" (שאלת מקרה/פקודת יומן פתוחה קצרה עם rubric הכולל coreConcept, keywords, sampleSolution).
+    const prompt = `You are an empowering adaptive-learning accounting examiner.
+Create a practical summary exam with EXACTLY ${count} questions covering: ${topicsSummary}.
+LANGUAGE RULE: All learner-facing output (topics, questions, options, explanations, rubrics, sampleSolution) MUST be in 100% natural, grammatically correct Israeli Hebrew, addressing the learner in second person with ZERO hardcoded personal names.
+ACCOUNTING ANCHORS: Use accurate Israeli bookkeeping terminology: Debit (חובה), Credit (זכות), Journal Entry (פקודת יומן), VAT (מע"מ, 18%).
+Mix these 3 question types:
+1. "multiple_choice": 4 options in Hebrew, "correctIndex" from 0 to 3.
+2. "calculation": accounting calculation with exact numeric "expectedAnswer".
+3. "open_journal_or_case": short open case or Journal Entry (פקודת יומן) question with "rubric" containing "coreConcept", "keywords", and "sampleSolution".
 
-החזר אך ורק אובייקט JSON תקני (ללא markdown) במבנה הבא:
+Return ONLY a valid JSON object (no markdown, no extra text):
 {
   "questions": [
     {
       "id": "q1",
       "type": "multiple_choice",
-      "topic": "שם הנושא",
+      "topic": "Topic name in Hebrew",
       "points": 16,
-      "question": "נוסח השאלה",
-      "options": ["אפשרות 1", "אפשרות 2", "אפשרות 3", "אפשרות 4"],
+      "question": "Question text in Hebrew",
+      "options": ["Option 1", "Option 2", "Option 3", "Option 4"],
       "correctIndex": 0,
-      "explanation": "הסבר קצר וברור"
+      "explanation": "Short clear explanation in Hebrew"
     },
     {
       "id": "q2",
       "type": "calculation",
       "topic": "חישוב מע\\"מ",
       "points": 17,
-      "question": "נוסח שאלת חישוב",
+      "question": "Calculation question in Hebrew",
       "expectedAnswer": 180,
-      "explanation": "הסבר החישוב"
+      "explanation": "Calculation breakdown in Hebrew"
     },
     {
       "id": "q3",
       "type": "open_journal_or_case",
       "topic": "פקודת יומן",
       "points": 17,
-      "question": "נוסח אירוע לרישום והסבר",
+      "question": "Business event for recording and explanation in Hebrew",
       "rubric": {
-        "coreConcept": "העיקרון המרכזי לבדיקה",
+        "coreConcept": "Core accounting principle to check in Hebrew",
         "keywords": ["חובה", "זכות", "קופה"],
-        "sampleSolution": "פתרון מלא לדוגמה"
+        "sampleSolution": "Full sample solution in Hebrew"
       },
-      "explanation": "הסבר הפתרון"
+      "explanation": "Solution explanation in Hebrew"
     }
   ]
 }`;
@@ -2007,18 +2017,21 @@ ${exampleText}
 
         let evaluatedByAI = false;
         try {
-          const evalPrompt = `אתה בודק מבחן בהנהלת חשבונות בלמידה מותאמת.
-שאלה: "${q.question}"
-תשובת הלומד: "${textAns}"
-מחוון ופתרון נדרש: "${q.rubric?.coreConcept || correctSolution}"
+          const evalPrompt = `You are an adaptive-learning accounting exam grader.
+Question: "${q.question}"
+Learner answer: "${textAns}"
+Rubric / expected solution: "${q.rubric?.coreConcept || correctSolution}"
 
-החזר אך ורק JSON תקני במבנה:
+ACCOUNTING ANCHORS: Verify Debit (חובה), Credit (זכות), Journal Entry (פקודת יומן), and VAT (מע"מ) accuracy where relevant.
+LANGUAGE RULE: "feedback" MUST be 1-2 short, warm, accurate sentences in 100% natural, grammatically correct Israeli Hebrew, addressing the learner in second person with ZERO hardcoded personal names.
+
+Return ONLY valid JSON (no markdown, no extra text):
 {
   "isCorrect": true,
   "scoreRatio": 1.0,
-  "feedback": "משוב קצר, חם ומדויק בעברית (1-2 משפטים)"
+  "feedback": "Short, warm, accurate feedback in Israeli Hebrew (1-2 sentences)"
 }
-(scoreRatio יכול להיות בין 0 ל-1 בהתאם לדיוק התשובה).`;
+("scoreRatio" must be a number from 0 to 1 reflecting answer accuracy.)`;
           const aiRaw = await callMultiTierAI(evalPrompt, { maxTokens: 400 });
           const parsedEval = aiRaw ? this.cleanAndParseJSON(aiRaw) : null;
           if (parsedEval && typeof parsedEval.scoreRatio === 'number') {
@@ -2167,33 +2180,35 @@ ${exampleText}
     const cleanText = String(rawText || '').trim();
     const images = Array.isArray(fileImagesBase64) ? fileImagesBase64.filter(img => img && img.data) : [];
 
-    const prompt = `אתה מאמן ה-AI האישי ללמידה מותאמת בהנהלת חשבונות ומיומנויות מעשיות.
-הלומד העלה כעת את החומר של היום (${fileName ? `קובץ: ${fileName}` : 'טקסט מודבק'}).
-${cleanText ? `\nהטקסט שהוזן / חולץ מהחומר:\n"""\n${cleanText.slice(0, 9000)}\n"""\n` : '\nנתח את התמונות / דפי ה-PDF המצורפים וחלץ מהם את החומר והשאלות.\n'}
+    const prompt = `You are a personal AI coach for adaptive learning in accounting and practical skills.
+The learner uploaded today's study material (${fileName ? `file: ${fileName}` : 'pasted text'}).
+${cleanText ? `\nProvided / extracted text:\n"""\n${cleanText.slice(0, 9000)}\n"""\n` : '\nAnalyze the attached images / PDF pages and extract the study material and exercises.\n'}
+Organize this material into a calm, clear daily study unit:
+1. "title": Clear, inviting Hebrew unit title matching the topic.
+2. "introAndRules": Array of 3-4 short, simple rules of thumb (1-2 sentences each) explaining how to approach the worksheet questions.
+3. "questions": Array of ALL questions/exercises from the material (one entry per question):
+   - "questionText": Full, clear question wording in Hebrew.
+   - "topic": Short sub-topic (e.g., "פקודת יומן", "חישוב מע\\"מ", "התאמת בנק").
+   - "hint": Encouraging pedagogical hint helping the learner start without giving away the final answer.
+   - "coreConcept": The accounting or practical principle tested by the question.
 
-תפקידך לסדר את החומר של היום ליחידת לימוד יומית רגועה, מסודרת וברורה בעברית פשוטה ובגובה העיניים:
-1. "title": כותרת עברית ברורה ומזמינה ליחידה של היום (לפי הנושא שבחומר).
-2. "introAndRules": מערך של 3 עד 4 כללי אצבע והקדמה קצרים ופשוטים (משפט או שניים לכל כלל) שמסבירים איך לגשת לשאלות בדף הזה.
-3. "questions": מערך של כל השאלות / התרגילים המופיעים בחומר (חלץ כל שאלה בנפרד). לכל שאלה תן:
-   - "questionText": נוסח השאלה המלא והברור בעברית.
-   - "topic": תת-נושא קצר (למשל: "פקודת יומן", "חישוב מע\\"מ", "התאמת בנק").
-   - "hint": רמז פדגוגי מעודד שעוזר ללומד להתחיל לפתור בלי לגלות מיד את התשובה הסופית.
-   - "coreConcept": העיקרון המקצועי או החשבונאי שהשאלה בודקת.
+LANGUAGE RULE: All learner-facing output ("title", "introAndRules", "questionText", "topic", "hint", "coreConcept") MUST be in 100% natural, grammatically correct Israeli Hebrew, addressing the learner in second person with ZERO hardcoded personal names.
+ACCOUNTING ANCHORS: Keep exact Israeli bookkeeping terms accurate: Debit (חובה), Credit (זכות), Journal Entry (פקודת יומן), VAT (מע"מ).
 
-החזר אך ורק JSON תקני (ללא markdown) במבנה הבא:
+Return ONLY valid JSON (no markdown, no extra text):
 {
-  "title": "כותרת היחידה היומית",
+  "title": "Daily unit title in Hebrew",
   "introAndRules": [
-    "כלל אצבע 1...",
-    "כלל אצבע 2...",
-    "כלל אצבע 3..."
+    "Rule of thumb 1...",
+    "Rule of thumb 2...",
+    "Rule of thumb 3..."
   ],
   "questions": [
     {
-      "questionText": "נוסח השאלה...",
-      "topic": "נושא השאלה",
-      "hint": "רמז מנחה להתחלה...",
-      "coreConcept": "העיקרון המרכזי..."
+      "questionText": "Question text in Hebrew...",
+      "topic": "Question topic in Hebrew",
+      "hint": "Guiding hint to get started...",
+      "coreConcept": "Core principle..."
     }
   ]
 }`;
@@ -2330,31 +2345,34 @@ ${cleanText ? `\nהטקסט שהוזן / חולץ מהחומר:\n"""\n${cleanTex
     };
 
     const historyLines = Array.isArray(chatHistory)
-      ? chatHistory.slice(-6).map(m => `${m.role === 'user' ? 'הלומד' : 'מאמן'}: ${m.text}`).join('\n')
+      ? chatHistory.slice(-6).map(m => `${m.role === 'user' ? 'Learner' : 'Coach'}: ${m.text}`).join('\n')
       : '';
 
     const rulesText = Array.isArray(rulesOfThumb) && rulesOfThumb.length > 0
       ? rulesOfThumb.join(' | ')
       : '';
 
-    const prompt = `אתה מאמן למידה אישי ומנטור סוקרטי חם, סבלני ומעצים בלמידה מותאמת של הנהלת חשבונות ומיומנויות מעשיות.
-יחידה יומית: "${cardTitle}"
-כללי אצבע ליחידה: ${rulesText}
-השאלה הנוכחית בדף העבודה: "${qText}"
-רמז פדגוגי: "${qHint}" | עיקרון מרכזי: "${qConcept}"
-${historyLines ? `היסטוריית שיחה בשאלה זו:\n${historyLines}\n` : ''}
-סוג הפעולה שהלומד ביקש כעת: "${actionType}"
-הודעת/תשובת הלומד: "${cleanUserMsg}"
+    const prompt = `You are a warm, patient, empowering Socratic learning mentor for adaptive accounting and practical skills.
+Daily unit: "${cardTitle}"
+Unit rules of thumb: ${rulesText}
+Current worksheet question: "${qText}"
+Pedagogical hint: "${qHint}" | Core concept: "${qConcept}"
+${historyLines ? `Chat history for this question:\n${historyLines}\n` : ''}
+Requested actionType: "${actionType}"
+Learner message/answer: "${cleanUserMsg}"
 
-הנחיות מחייבות:
-- אם actionType הוא "hint" / "simplify" / "how_to_start": תן הסבר קצר, בהיר ומעודד בעברית (2-3 משפטים, בגוף שני ללא שמות פרטיים) שעוזר ללומד להתקדם בלי לגלות את התשובה הסופית המלאה, וקבע "isQuestionSolved": false.
-- אם actionType הוא "answer": בדוק האם הלומד פתר נכון את השאלה:
-  * אם התשובה חלקית או שגויה ("isQuestionSolved": false): שבח את הניסיון, צטט מילים מתשובתו, הסבר בעדינות מה חסר או דורש תיקון, ושאל שאלה מנחה קצרה.
-  * אם התשובה נכונה ("isQuestionSolved": true): ברך אותו בחום, סכם ב-1-2 משפטים למה התשובה שלו נכונה ומדויקת, ואשר לו לעבור לשאלה הבאה בדף!
+ACCOUNTING ANCHORS: Keep exact Israeli bookkeeping terms accurate: Debit (חובה), Credit (זכות), Journal Entry (פקודת יומן), VAT (מע"מ).
+LANGUAGE RULE: "reply" MUST be in 100% natural, grammatically correct Israeli Hebrew, addressing the learner in second person with ZERO hardcoded personal names.
 
-החזר אך ורק JSON תקני (ללא markdown) במבנה:
+MANDATORY RULES:
+- If actionType is "hint", "simplify", or "how_to_start": give a short, clear, encouraging reply (2-3 sentences) that moves the learner forward without revealing the full final answer, and set "isQuestionSolved": false.
+- If actionType is "answer": evaluate whether the learner solved the question correctly:
+  * Partial or incorrect ("isQuestionSolved": false): praise the effort, quote words from the learner's reply, gently explain what is missing or needs fixing, and ask one short guiding question.
+  * Correct ("isQuestionSolved": true): congratulate warmly, summarize in 1-2 sentences why the answer is accurate, and confirm they can move to the next question.
+
+Return ONLY valid JSON (no markdown, no extra text):
 {
-  "reply": "התגובה החמה והמנחה בעברית",
+  "reply": "Warm, guiding reply in Israeli Hebrew",
   "isQuestionSolved": false
 }`;
 
@@ -2451,29 +2469,58 @@ ${historyLines ? `היסטוריית שיחה בשאלה זו:\n${historyLines}\
     };
 
     const qSummary = sourceQuestions
-      .map((q, i) => `${i + 1}. ${q.questionText} (עיקרון: ${q.coreConcept || ''})`)
+      .map((q, i) => `${i + 1}. ${q.questionText} (Core concept: ${q.coreConcept || ''})`)
       .join('\n');
 
-    const prompt = `אתה בוחן פדגוגי מעצים בהנהלת חשבונות בלמידה מותאמת.
-הלומד סיים כעת בהצלחה את דף העבודה היומי: "${cardTitle}".
-השאלות שהלומד פתר בדף העבודה:
+    const prompt = `You are an empowering adaptive-learning accounting examiner.
+The learner just completed the daily worksheet: "${cardTitle}".
+Worksheet questions solved:
 ${qSummary}
-כללי האצבע של היחידה:
+Unit rules of thumb:
 ${rules.join(' | ')}
 
-צור מבחן מסכם מעשי חדש בעברית הבוחן בדיוק את אותם עקרונות מהיחידה היומית, אך עם מספרים חדשים וניסוח רענן (בין 3 ל-5 שאלות, בשילוב: "multiple_choice", "calculation", "open_journal_or_case").
-החזר אך ורק JSON תקני במבנה:
+Create a NEW practical summary exam (3 to 5 questions) testing the exact same principles with fresh numbers and wording, mixing:
+1. "multiple_choice": 4 Hebrew options, "correctIndex" (0-3).
+2. "calculation": numeric accounting question with exact numeric "expectedAnswer".
+3. "open_journal_or_case": open case / Journal Entry (פקודת יומן) with "rubric" containing "coreConcept", "keywords", and "sampleSolution".
+
+LANGUAGE RULE: All learner-facing output (topics, questions, options, explanations, rubrics, sampleSolution) MUST be in 100% natural, grammatically correct Israeli Hebrew, addressing the learner in second person with ZERO hardcoded personal names.
+ACCOUNTING ANCHORS: Use accurate Israeli bookkeeping terminology: Debit (חובה), Credit (זכות), Journal Entry (פקודת יומן), VAT (מע"מ).
+
+Return ONLY valid JSON (no markdown, no extra text):
 {
   "questions": [
     {
       "id": "hw_ex_q_1",
       "type": "multiple_choice",
-      "topic": "נושא",
+      "topic": "Topic in Hebrew",
       "points": 25,
-      "question": "נוסח השאלה",
-      "options": ["תשובה נכונה", "מסיח 1", "מסיח 2", "מסיח 3"],
+      "question": "Question text in Hebrew",
+      "options": ["Correct answer", "Distractor 1", "Distractor 2", "Distractor 3"],
       "correctIndex": 0,
-      "explanation": "הסבר קצר"
+      "explanation": "Short explanation in Hebrew"
+    },
+    {
+      "id": "hw_ex_q_2",
+      "type": "calculation",
+      "topic": "חישוב מע\\"מ",
+      "points": 25,
+      "question": "Calculation question with fresh numbers in Hebrew",
+      "expectedAnswer": 450,
+      "explanation": "Short calculation breakdown in Hebrew"
+    },
+    {
+      "id": "hw_ex_q_3",
+      "type": "open_journal_or_case",
+      "topic": "פקודת יומן",
+      "points": 25,
+      "question": "Open business event or Journal Entry question in Hebrew",
+      "rubric": {
+        "coreConcept": "Core accounting principle in Hebrew",
+        "keywords": ["חובה", "זכות"],
+        "sampleSolution": "Full sample solution in Hebrew"
+      },
+      "explanation": "Short explanation in Hebrew"
     }
   ]
 }`;

@@ -4,6 +4,7 @@
  *
  * Run with:
  *   node tests/verify_v51_recovery.js
+ * Updated: 2026-12-27 19:57
  */
 
 'use strict';
@@ -1310,7 +1311,7 @@ async function runVerificationSuite() {
     ].map((m) => m[1]);
     assert.ok(localAssetRefs.length >= 26, 'All local stylesheets and scripts in index.html must be checked');
     for (const ref of localAssetRefs) {
-      assert.ok(ref.endsWith('?v=6.6.4'), `Local asset in index.html must use ?v=6.6.4 cache-busting, found: ${ref}`);
+      assert.ok(ref.endsWith('?v=6.6.5'), `Local asset in index.html must use ?v=6.6.5 cache-busting, found: ${ref}`);
     }
 
     results.push('[Gate 9 - v5.2 Resilience (401 Early-Exit, Vision Guard, 402 Retry, DB Pause, KeyVault & UI/Cache)] PASSED');
@@ -1510,9 +1511,9 @@ async function runVerificationSuite() {
     assert.strictEqual(errDup, false, 'Identical error within 15-min cooldown must be deduplicated');
     assert.strictEqual(env.toastLog.length, 0, 'OpsClient telemetry must be 100% silent with zero toasts');
 
-    // 10E: ops_control.json v6.6.4 valid JSON, AIService defaults, discover_models.py qwen3.8 unblocked, index.html ?v=6.6.4 & CHUNK_SIZE = 2
+    // 10E: ops_control.json v6.6.5 valid JSON, AIService defaults, discover_models.py qwen3.8 unblocked, index.html ?v=6.6.5 & CHUNK_SIZE = 2
     const opsControlParsed = JSON.parse(readRepoFile('ops_control.json'));
-    assert.strictEqual(opsControlParsed.version, '6.6.4');
+    assert.strictEqual(opsControlParsed.version, '6.6.5');
     assert.deepStrictEqual(opsControlParsed.remoteModels.groqText, [
       'openai/gpt-oss-120b',
       'openai/gpt-oss-20b'
@@ -1554,9 +1555,9 @@ async function runVerificationSuite() {
     );
 
     const indexHtmlSrcV6 = readRepoFile('index.html');
-    const opsScriptPos = indexHtmlSrcV6.indexOf('src="src/core/opsClient.js?v=6.6.4"');
-    const orchScriptPos = indexHtmlSrcV6.indexOf('src="src/services/ai/aiOrchestrator.js?v=6.6.4"');
-    assert.ok(opsScriptPos > 0 && orchScriptPos > opsScriptPos, 'index.html must load src/core/opsClient.js?v=6.6.4 before aiOrchestrator.js');
+    const opsScriptPos = indexHtmlSrcV6.indexOf('src="src/core/opsClient.js?v=6.6.5"');
+    const orchScriptPos = indexHtmlSrcV6.indexOf('src="src/services/ai/aiOrchestrator.js?v=6.6.5"');
+    assert.ok(opsScriptPos > 0 && orchScriptPos > opsScriptPos, 'index.html must load src/core/opsClient.js?v=6.6.5 before aiOrchestrator.js');
 
     results.push('[Gate 10 - v6.0 Active Groq Models, JSON Fallback, Cloud Gateway, OpsClient & Release] PASSED');
   }
@@ -1906,7 +1907,7 @@ async function runVerificationSuite() {
 
     const indexHtml65 = readRepoFile('index.html');
     assert.ok(indexHtml65.includes('id="global-feedback-btn"'), 'index.html must include #global-feedback-btn');
-    assert.ok(indexHtml65.includes('src="src/components/feedbackHub.js?v=6.6.4"'), 'index.html must load src/components/feedbackHub.js?v=6.6.4');
+    assert.ok(indexHtml65.includes('src="src/components/feedbackHub.js?v=6.6.5"'), 'index.html must load src/components/feedbackHub.js?v=6.6.5');
     const bubbleSrc65 = readRepoFile('src/components/globalAiBubble.js');
     assert.ok(bubbleSrc65.includes('id="global-ai-feedback-btn"') && bubbleSrc65.includes('💬 שלח הערה על המסך הזה'), 'globalAiBubble.js must include feedback trigger button');
 
@@ -2173,7 +2174,7 @@ async function runVerificationSuite() {
 
     // 14B: ops_control.json and AIService.openrouterModels exclude degraded nemotron-3-ultra model
     const opsControlV662 = JSON.parse(readRepoFile('ops_control.json'));
-    assert.strictEqual(opsControlV662.version, '6.6.4', 'ops_control.json version must be 6.6.4');
+    assert.strictEqual(opsControlV662.version, '6.6.5', 'ops_control.json version must be 6.6.5');
     assert.strictEqual(
       opsControlV662.remoteModels.openrouter.includes('nvidia/nemotron-3-ultra-550b-a55b:free'),
       false,
@@ -2332,11 +2333,11 @@ async function runVerificationSuite() {
 
       const shSrc15 = readRepoFile('src/controllers/studyHelpController.js');
       assert.ok(
-        /3\.\s*בלוק\s*"spreadsheet_task"[^\n]*"options"[^\n]*"correct_index"[^\n]*"explanation"/.test(shSrc15),
+        /3\.\s*"spreadsheet_task"\s+block[^\n]*"options"[^\n]*"correct_index"[^\n]*"explanation"/.test(shSrc15),
         'Summary exam prompt item 3 must require options, correct_index, and explanation'
       );
       assert.ok(
-        /multiple-choice|רב-ברירתי/.test(shSrc15) && shSrc15.includes('לעולם לא הקלדת מספר חופשית'),
+        /multiple-choice/i.test(shSrc15) && /never free numeric typing/i.test(shSrc15),
         'Summary exam prompt must explicitly forbid free numeric typing'
       );
 
@@ -2847,14 +2848,256 @@ async function runVerificationSuite() {
     results.push('[Gate 17 - v6.6.4 Client-Side Screenshot Paste & Upload in Feedback Hub] PASSED');
   }
 
+  // =========================================================================
+  // [Gate 18 - v6.6.5 English Internal AI Prompts, Deduplicated Lesson System Prompt & Hebrew Output Guardrails]
+  // =========================================================================
+  {
+    const orchSrc18 = readRepoFile('src/services/ai/aiOrchestrator.js');
+    const shSrc18 = readRepoFile('src/controllers/studyHelpController.js');
+    const aiEvalSrc18 = readRepoFile('src/components/aiEvalBlock.js');
+    const journalSrc18 = readRepoFile('src/components/journalGridBlock.js');
+    const groqSrc18 = readRepoFile('src/services/ai/groqService.js');
+
+    // 18A: All 5 files contain concise English prompt instructions and explicit Israeli Hebrew output guardrails
+    const promptChecks = [
+      {
+        name: 'aiOrchestrator.js generateLessonWithFallback',
+        src: orchSrc18,
+        mustInclude: [
+          'You are an expert in adaptive pedagogy and cognitive accessibility.',
+          'Create a practical learning unit for topic:',
+          '100% natural, grammatically correct Israeli Hebrew',
+          'ZERO hardcoded personal names'
+        ]
+      },
+      {
+        name: 'aiOrchestrator.js askStudyHelper',
+        src: orchSrc18,
+        mustInclude: [
+          'You are a personal AI coach for adaptive learning in the "Study Help" track.',
+          'Debit (חובה), Credit (זכות), Journal Entry (פקודת יומן), VAT (מע"מ)'
+        ]
+      },
+      {
+        name: 'aiOrchestrator.js generateAccountingSummaryExam',
+        src: orchSrc18,
+        mustInclude: [
+          'You are an empowering adaptive-learning accounting examiner.',
+          'Create a practical summary exam with EXACTLY'
+        ]
+      },
+      {
+        name: 'aiOrchestrator.js evaluateAccountingExam',
+        src: orchSrc18,
+        mustInclude: [
+          'You are an adaptive-learning accounting exam grader.',
+          '("scoreRatio" must be a number from 0 to 1 reflecting answer accuracy.)'
+        ]
+      },
+      {
+        name: 'aiOrchestrator.js createDailyStudyCardFromMaterial',
+        src: orchSrc18,
+        mustInclude: [
+          'You are a personal AI coach for adaptive learning in accounting and practical skills.',
+          'Organize this material into a calm, clear daily study unit:'
+        ]
+      },
+      {
+        name: 'aiOrchestrator.js evaluateSocraticHomeworkStep',
+        src: orchSrc18,
+        mustInclude: [
+          'You are a warm, patient, empowering Socratic learning mentor',
+          'If actionType is "hint", "simplify", or "how_to_start"'
+        ]
+      },
+      {
+        name: 'aiOrchestrator.js generateHomeworkSummaryExamFromCard',
+        src: orchSrc18,
+        mustInclude: [
+          'Create a NEW practical summary exam (3 to 5 questions)',
+          '"open_journal_or_case"'
+        ]
+      },
+      {
+        name: 'aiEvalBlock.js renderAiEvalBlock',
+        src: aiEvalSrc18,
+        mustInclude: [
+          'You are a warm, accurate adaptive-learning pedagogical coach.',
+          '100% natural, grammatically correct Israeli Hebrew',
+          'ZERO hardcoded personal names',
+          'Debit (חובה), Credit (זכות)'
+        ]
+      },
+      {
+        name: 'journalGridBlock.js renderJournalGridBlock',
+        src: journalSrc18,
+        mustInclude: [
+          'You are a clear, accurate, respectful accounting exercise grader.',
+          '100% natural, grammatically correct Israeli Hebrew',
+          'ZERO hardcoded personal names',
+          '"verdict" MUST be exactly "נכון" or "לא נכון"'
+        ]
+      },
+      {
+        name: 'studyHelpController.js completeStudyHelpUnitAndGenerateExam',
+        src: shSrc18,
+        mustInclude: [
+          'You are an expert in designing practical adaptive-learning accounting summary exams.',
+          'The learner just completed the daily practice unit:',
+          '100% natural, grammatically correct Israeli Hebrew',
+          'ZERO hardcoded personal names',
+          'never free numeric typing'
+        ]
+      },
+      {
+        name: 'groqService.js callGrokAPI default fallback',
+        src: groqSrc18,
+        mustInclude: [
+          'Respond exclusively in 100% natural, grammatically correct Israeli Hebrew',
+          'ZERO hardcoded personal names'
+        ]
+      }
+    ];
+
+    for (const check of promptChecks) {
+      for (const snippet of check.mustInclude) {
+        assert.ok(
+          check.src.includes(snippet),
+          `Gate 18 missing expected English prompt snippet in ${check.name}: ${snippet}`
+        );
+      }
+    }
+
+    // 18B: buildAdaptationGuidanceBlock runtime output uses concise English (no Hebrew instructions)
+    const guidanceSimpler = env.sandbox.buildAdaptationGuidanceBlock({
+      askedForSimplerAnalogyCount: 1,
+      wrongMcAttemptsCount: 2,
+      pace: 'careful_step_by_step',
+      challengingTerms: ['חובה וזכות'],
+      masteredTerms: ['מע"מ'],
+      recentLearnerNotes: ['במילים שלי']
+    });
+    assert.ok(guidanceSimpler.includes('The learner asked for simpler, more concrete explanations'), 'Adaptation guidance must be in English');
+    assert.ok(guidanceSimpler.includes('Terms needing gentle reinforcement'), 'Challenging terms label must be in English');
+    assert.ok(guidanceSimpler.includes('Terms already mastered'), 'Mastered terms label must be in English');
+    assert.ok(guidanceSimpler.includes("Learner's own phrasing style"), 'Learner notes label must be in English');
+
+    const guidanceDefault = env.sandbox.buildAdaptationGuidanceBlock({
+      askedForSimplerAnalogyCount: 0,
+      wrongMcAttemptsCount: 0,
+      pace: 'normal'
+    });
+    assert.ok(guidanceDefault.includes('Keep a warm, encouraging, accessible tone'), 'Default adaptation guidance must be in English');
+
+    // 18C: generateLessonWithFallback does NOT duplicate systemInstruction inside the user prompt
+    const prevGroqKey18 = env.localStorageMock.getItem('groq_api_key');
+    const prevApiConfig18 = JSON.stringify(X.appState.apiConfig || {});
+    let capturedLessonBody18 = null;
+    try {
+      env.localStorageMock.setItem('groq_api_key', 'gsk_gate18_test_key');
+      X.appState.apiConfig = { ...(X.appState.apiConfig || {}), groqKey: 'gsk_gate18_test_key' };
+      env.setFetchHandler(async (url, options) => {
+        if (String(url).includes('api.groq.com')) {
+          capturedLessonBody18 = JSON.parse(options.body || '{}');
+          return {
+            ok: true,
+            status: 200,
+            async json() {
+              return {
+                choices: [
+                  {
+                    message: {
+                      content: JSON.stringify({
+                        title: 'בדיקה',
+                        category: 'כישורי חיים',
+                        goal: 'מטרה',
+                        trafficLight: 'green',
+                        trafficLightDesc: 'ירוק: אפשר להשתמש לבד.',
+                        step1_demo: { badPrompt: 'א', badResult: 'ב', goodPrompt: 'ג', goodResult: 'ד' },
+                        step2_takeaway: 'סיכום',
+                        step3_strategy: { question: 'שאלה', options: [] },
+                        step4_mission: { executePrompt: 'פ', doText: 'ע', comprehensionQ: 'מ', comprehensionOpts: [], transferPrompt: 'ה', teachBackText: 'ל' }
+                      })
+                    }
+                  }
+                ]
+              };
+            }
+          };
+        }
+        return { ok: false, status: 503, async text() { return '503'; }, async json() { return {}; } };
+      });
+
+      const lessonRes18 = await X.AIService.generateLessonWithFallback('תקציב אישי');
+      assert.ok(lessonRes18 && lessonRes18.unit && lessonRes18.unit.title === 'בדיקה', 'generateLessonWithFallback must parse mocked JSON reply');
+      assert.ok(capturedLessonBody18 && Array.isArray(capturedLessonBody18.messages), 'Groq request messages must be captured');
+      const sysMsg18 = (capturedLessonBody18.messages.find((m) => m.role === 'system') || {}).content || '';
+      const usrMsg18 = (capturedLessonBody18.messages.find((m) => m.role === 'user') || {}).content || '';
+      assert.ok(sysMsg18.includes('adaptive pedagogy and cognitive accessibility'), 'System message must carry systemInstruction');
+      assert.ok(usrMsg18.includes('Create a practical learning unit for topic: תקציב אישי'), 'User message must contain concise topic request');
+      assert.strictEqual(usrMsg18.includes('adaptive pedagogy and cognitive accessibility'), false, 'User message must NOT duplicate systemInstruction');
+      assert.strictEqual(usrMsg18.includes('Exact JSON schema:'), false, 'User message must NOT duplicate JSON schema');
+    } finally {
+      if (prevGroqKey18 === null) env.localStorageMock.removeItem('groq_api_key');
+      else env.localStorageMock.setItem('groq_api_key', prevGroqKey18);
+      X.appState.apiConfig = JSON.parse(prevApiConfig18);
+    }
+
+    // 18D: Zero hardcoded personal names inside any converted prompt across all 5 files
+    const extractPromptSegments = (source, patterns) => {
+      const segments = [];
+      for (const re of patterns) {
+        const match = source.match(re);
+        assert.ok(match, `Gate 18 could not locate prompt block for regex: ${re}`);
+        segments.push(match[0]);
+      }
+      return segments;
+    };
+
+    const allConvertedPromptSegments = [
+      ...extractPromptSegments(orchSrc18, [
+        /async generateLessonWithFallback\([\s\S]*?maxTokens:\s*1500/,
+        /async askStudyHelper\([\s\S]*?maxTokens:\s*1200/,
+        /async generateAccountingSummaryExam\([\s\S]*?callMultiTierAI\(prompt,/,
+        /const evalPrompt = `You are an adaptive-learning accounting exam grader\.[\s\S]*?`;/,
+        /async createDailyStudyCardFromMaterial\([\s\S]*?callGeminiAPI\(model,/,
+        /async evaluateSocraticHomeworkStep\([\s\S]*?callMultiTierAI\(prompt,/,
+        /const prompt = `You are an empowering adaptive-learning accounting examiner\.[\s\S]*?`;/
+      ]),
+      ...extractPromptSegments(aiEvalSrc18, [
+        /const evalPrompt = `You are a warm, accurate adaptive-learning pedagogical coach\.[\s\S]*?`;/
+      ]),
+      ...extractPromptSegments(journalSrc18, [
+        /const evalPrompt = `You are a clear, accurate, respectful accounting exercise grader\.[\s\S]*?`;/
+      ]),
+      ...extractPromptSegments(shSrc18, [
+        /function buildAdaptationGuidanceBlock\(profile\)[\s\S]*?\n\}/,
+        /const systemInstruction = `You are an expert in designing practical adaptive-learning accounting summary exams\.[\s\S]*?maxTokens:\s*8192/
+      ]),
+      ...extractPromptSegments(groqSrc18, [
+        /const hebrewSystemGuard = [\s\S]*?;/
+      ])
+    ];
+
+    for (const seg of allConvertedPromptSegments) {
+      assert.strictEqual(/דניאל|\bDaniel\b/i.test(seg), false, `Converted prompt must contain zero hardcoded personal names: ${seg.slice(0, 80)}`);
+    }
+
+    // 18E: Legacy test-pinned Hebrew extracted-text prefixes and connectivity pings remain intact
+    assert.ok(orchSrc18.includes('טקסט שחולץ מהקובץ:'), 'Gate 2 pinned extracted-text prefix must remain untouched');
+    assert.strictEqual((orchSrc18.match(/ענה במילה אחת/g) || []).length, 3, 'Three connectivity ping prompts must remain untouched');
+
+    results.push('[Gate 18 - v6.6.5 English Internal AI Prompts, Deduplicated Lesson System Prompt & Hebrew Output Guardrails] PASSED');
+  }
+
   console.log('================================================================');
-  console.log('v6.6.4 FULL SELF-HEALING AUDIT & E2E VERIFICATION SUITE');
+  console.log('v6.6.5 FULL SELF-HEALING AUDIT & E2E VERIFICATION SUITE');
   console.log('================================================================');
   for (const line of results) {
     console.log('✅ ' + line);
   }
   console.log('----------------------------------------------------------------');
-  console.log(`TOTAL: ${results.length}/17 AUDIT GATES PASSED (100%)`);
+  console.log(`TOTAL: ${results.length}/18 AUDIT GATES PASSED (100%)`);
   console.log('================================================================');
 }
 

@@ -2,6 +2,7 @@
  * Journal Grid Block Component - Adaptive AI Learning System (v6.5)
  * Single-event free-text accounting journal flow:
  * Event -> Free-Text Journal Entry -> Thinking-First Hint / AI Evaluation + Compact Offline Fallback
+ * Updated: 2026-12-27 19:57
  */
 
 /**
@@ -281,24 +282,25 @@ function renderJournalGridBlock(container, block) {
       fbMsg.style.border = '1px dashed #94a3b8';
       fbMsg.textContent = 'בודק את פקודת היומן...';
 
-      const evalPrompt = `אתה בודק תרגילי הנהלת חשבונות בעברית בצורה ברורה, מדויקת ומכבדת.
-האירוע שהתקיים בעסק:
+      const evalPrompt = `You are a clear, accurate, respectful accounting exercise grader.
+Business event:
 "${eventText}"
 
-פקודת היומן הנכונה (שורות חובה וזכות):
+Correct Journal Entry (פקודת יומן) rows — Debit (חובה) and Credit (זכות):
 ${JSON.stringify(rows)}
 
-תשובת הלומד:
+Learner answer:
 "${userAnswer}"
 
-בדוק האם תשובת הלומד מזהה נכון את החשבון/חשבונות בחובה, את החשבון/חשבונות בזכות, ואת הסכומים המתאימים (גם אם הניסוח חופשי או בסדר שונה).
-החזר אך ורק אובייקט JSON תקני (ללא markdown וללא טקסט נוסף) במבנה הבא:
+Check whether the learner correctly identifies the Debit (חובה) account(s), the Credit (זכות) account(s), and matching amounts (even with free wording or different row order).
+LANGUAGE RULE: "feedback" MUST be 1-2 short, clear, respectful sentences in 100% natural, grammatically correct Israeli Hebrew, addressing the learner in second person with ZERO hardcoded personal names.
+Return ONLY a valid JSON object (no markdown, no extra text):
 {
   "isCorrect": true,
   "verdict": "נכון",
-  "feedback": "הסבר קצר, ברור ומכבד ב-1 עד 2 משפטים בעברית ללא שמות פרטיים קשיחים"
+  "feedback": "Short, clear, respectful explanation in Israeli Hebrew (1-2 sentences)"
 }
-כאשר "verdict" חייב להיות בדיוק "נכון" או "לא נכון" בהתאמה ל-"isCorrect".`;
+"verdict" MUST be exactly "נכון" or "לא נכון", matching "isCorrect".`;
 
       let rawReply = '';
       try {

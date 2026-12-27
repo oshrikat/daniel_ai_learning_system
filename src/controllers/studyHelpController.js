@@ -10,6 +10,7 @@
  *    - Stage 1: Lesson Promo + Concept & Textbook Example Mastery Gate with Gentle 2-Step MFA
  *    - Stage 2: Grounded Textbook Questions & Real-Time Socratic Coach Chat
  * 5. Automatic Summary Exam Generator (`completeStudyHelpUnitAndGenerateExam`)
+ * Updated: 2026-12-27 19:57
  */
 
 let _loadingStepTimer = null;
@@ -1732,19 +1733,19 @@ function buildAdaptationGuidanceBlock(profile) {
   const lines = [];
 
   if (p.askedForSimplerAnalogyCount > 0 || p.wrongMcAttemptsCount >= 2 || p.pace === 'careful_step_by_step') {
-    lines.push('- הלומד ביקש הסברים פשוטים ומוחשיים יותר בפעימה הקודמת: השתמש בדוגמאות יומיומיות קצרות (כמו ארנק, קופה בסופר או חשבון בנק אישי) ופרק כל חישוב לשלבים קטנים וממוספרים.');
+    lines.push('- The learner asked for simpler, more concrete explanations in the previous beat: use short everyday examples (wallet, grocery register, or personal bank account) and break each calculation into small numbered steps.');
   } else {
-    lines.push('- שמור על טון חם, מעודד ובגובה העיניים: פסקה ראשונה אינטואיטיבית ויומיומית, ופסקה שנייה המציגה את הכלל החשבונאי המלא מהספר בדיוק מקצועי.');
+    lines.push('- Keep a warm, encouraging, accessible tone: paragraph 1 gives an everyday intuition; paragraph 2 presents the complete accounting rule from the textbook accurately.');
   }
 
   if (Array.isArray(p.challengingTerms) && p.challengingTerms.length > 0) {
-    lines.push(`- מושגים שדרשו חיזוק לאחרונה (קשר אליהם בעדינות אם רלוונטי): ${p.challengingTerms.slice(-4).join(', ')}.`);
+    lines.push(`- Terms needing gentle reinforcement (tie in softly when relevant): ${p.challengingTerms.slice(-4).join(', ')}.`);
   }
   if (Array.isArray(p.masteredTerms) && p.masteredTerms.length > 0) {
-    lines.push(`- מושגים שהלומד כבר פיצח בהצלחה וניתן להישען עליהם בביטחון: ${p.masteredTerms.slice(-5).join(', ')}.`);
+    lines.push(`- Terms already mastered that you can build on with confidence: ${p.masteredTerms.slice(-5).join(', ')}.`);
   }
   if (Array.isArray(p.recentLearnerNotes) && p.recentLearnerNotes.length > 0) {
-    lines.push(`- סגנון הניסוח האישי של הלומד בתשובותיו הפתוחות: "${p.recentLearnerNotes.slice(-2).join(' | ')}".`);
+    lines.push(`- Learner's own phrasing style from recent open answers: "${p.recentLearnerNotes.slice(-2).join(' | ')}".`);
   }
 
   return lines.join('\n');
@@ -7035,7 +7036,7 @@ async function completeStudyHelpUnitAndGenerateExam(unit) {
       const exampleText = (c.book_example && c.book_example.exact_excerpt)
         ? `${c.book_example.exact_excerpt}${Array.isArray(c.book_example.steps) ? ' (' + c.book_example.steps.join(' -> ') + ')' : ''}`
         : (c.textbook_example || '');
-      return `מושג ${idx + 1} [קבוצת מושגים ${beatNumber} • עמוד ${c.page_number || 1}]: "${c.term_name}" — הסבר: ${explainText} | דוגמה מהספר: ${exampleText}`;
+      return `Concept ${idx + 1} [Beat ${beatNumber} • page ${c.page_number || 1}]: "${c.term_name}" — Explanation: ${explainText} | Textbook example: ${exampleText}`;
     })
     .join('\n');
 
@@ -7043,38 +7044,41 @@ async function completeStudyHelpUnitAndGenerateExam(unit) {
   const practicedQuestionsSummary = (Array.isArray(unit.questions) ? unit.questions : [])
     .map((q, idx) => {
       const tableRowsStr = (q.table_schema && Array.isArray(q.table_schema.expected_rows) && q.table_schema.expected_rows.length > 0)
-        ? ` | מבנה טבלה (${(q.table_schema.columns || []).join(' / ')}): ` +
-          q.table_schema.expected_rows.map(r => `[חובה: ${r.debit || 0}, זכות: ${r.credit || 0}, פרטים: ${r.details || ''}]`).join(', ')
+        ? ` | Table (${(q.table_schema.columns || []).join(' / ')}): ` +
+          q.table_schema.expected_rows.map(r => `[Debit: ${r.debit || 0}, Credit: ${r.credit || 0}, Details: ${r.details || ''}]`).join(', ')
         : '';
-      return `${q.question_number_label || `שאלה ${idx + 1}`} (עמוד ${q.page_number || 1}): ${q.exact_book_text || q.original_question || q.questionText || ''} | תרגום צעד-אחר-צעד: ${q.friendly_translation || ''} | פתרון מצופה: ${q.notebook_copy_summary || q.expected_answer_summary || ''}${tableRowsStr}`;
+      return `${q.question_number_label || `Question ${idx + 1}`} (page ${q.page_number || 1}): ${q.exact_book_text || q.original_question || q.questionText || ''} | Step-by-step translation: ${q.friendly_translation || ''} | Expected solution: ${q.notebook_copy_summary || q.expected_answer_summary || ''}${tableRowsStr}`;
     })
     .join('\n');
 
   const challengingFocus = Array.isArray(unit.learnerAdaptationProfile?.challengingTerms) && unit.learnerAdaptationProfile.challengingTerms.length > 0
-    ? `\nמושגים שכדאי לחזק במיוחד במבחן: ${unit.learnerAdaptationProfile.challengingTerms.join(', ')}`
+    ? `\nTerms needing extra reinforcement in this exam: ${unit.learnerAdaptationProfile.challengingTerms.join(', ')}`
     : '';
 
   const cleanExamTopicTitle = cleanLearnerVisibleTitle(unit.lesson_title || unit.title, 'יחידת לימוד יומית') || 'יחידת לימוד יומית';
-  const systemInstruction = `אתה מומחה לפיתוח מבחנים מעשיים בהנהלת חשבונות בלמידה מותאמת.
-עליך לייצר יחידת מבחן מסכם מעשית בפורמט Dynamic Block Engine (JSON תקני בלבד בעברית, פנייה בגוף שני ללא שמות פרטיים, ללא טקסט חופשי מחוץ ל-JSON).`;
+  const systemInstruction = `You are an expert in designing practical adaptive-learning accounting summary exams.
+Generate a Dynamic Block Engine summary exam unit as valid JSON only.
+LANGUAGE RULE: All learner-facing output MUST be in 100% natural, grammatically correct Israeli Hebrew, addressing the learner in second person with ZERO hardcoded personal names. No free text outside JSON.
+ACCOUNTING ANCHORS: Keep exact Israeli bookkeeping terms accurate: Debit (חובה), Credit (זכות), Journal Entry (פקודת יומן), VAT (מע"מ).`;
 
-  const prompt = `הלומד סיים בהצלחה את יחידת התרגול היומית: "${cleanExamTopicTitle}" (מקור: "${unit.sourceFileName || cleanExamTopicTitle}").
-סיכום הנושא והעמודים: ${cleanLearnerVisibleSummary(unit.pages_summary || unit.topic_summary || unit.introText || '')}${challengingFocus}
+  const prompt = `The learner just completed the daily practice unit: "${cleanExamTopicTitle}" (source: "${unit.sourceFileName || cleanExamTopicTitle}").
+Topic & pages summary: ${cleanLearnerVisibleSummary(unit.pages_summary || unit.topic_summary || unit.introText || '')}${challengingFocus}
 
-כל המושגים ודוגמאות הספר שנלמדו לאורך כל ${conceptBeatsArr.length || 1} קבוצות המושגים ביחידה:
+All concepts and textbook examples taught across all ${conceptBeatsArr.length || 1} concept beat(s):
 ${practicedConceptsSummary}
 
-כל שאלות שיעורי הבית, הטבלאות והמספרים שהלומד פתר ביחידה:
+All worksheet questions, tables, and numbers solved in this unit:
 ${practicedQuestionsSummary}
 
-צור מבחן מסכם מעשי מקיף חדש הבוחן בדיוק את כל המושגים, הכללים ומבני הטבלאות מתוך כל קבוצות הלימוד של השיעור הזה עם **מספרים חדשים, תרחישים עסקיים חדשים ושאלות הבנה חדשות**.
-החזר אובייקט JSON תקני בלבד עם מערך "blocks" הכולל בדיוק את הבלוקים הבאים:
-1. בלוק "text" ("style": "lead", "content": "פתיחה מעודדת למבחן המסכם")
-2. בלוק "callout" ("style": "rule", "title": "...", "text": "תזכורת לכלל החשבונאי המרכזי")
-3. בלוק "spreadsheet_task" ("title": "...", "instructions": "...", "table_data": { "headers": ["...", "..."], "rows": [["...", "..."]] }, "action_prompt": "...", "options": ["אפשרות א", "אפשרות ב", "אפשרות ג", "אפשרות ד"], "correct_index": 0, "expected_numeric_answer": 1234, "explanation": "...", "hint": "...") — חובה! שאלות יתרה מתואמת, דף התאמה וחישובי טבלה חייבות להיות תמיד בפורמט רב-ברירתי (multiple-choice) עם 4 אפשרויות בעברית ו-correct_index, לעולם לא הקלדת מספר חופשית.
-4. בלוק "journal_grid" ("title": "...", "scenario": "...", "accounts_options": ["חשבון א", "חשבון ב", "חשבון ג", "חשבון ד"], "expected_rows": [ { "account": "חשבון א", "debit": 1000, "credit": 0 }, { "account": "חשבון ב", "debit": 0, "credit": 1000 } ], "explanation": "...")
-5. חמישה (5) בלוקים מסוג "exercise" (לכל אחד: "type": "exercise", "question": "...", "options": ["תשובה 1", "תשובה 2", "תשובה 3", "תשובה 4"], "correct_index": 0, "hint": "...", "explanation": "...")
-6. בלוק אחד מסוג "ai_eval_qa" ("type": "ai_eval_qa", "question": "שאלת הבנה ושיקוף פתוחה במילים שלך", "core_concept": "...", "rubric_for_ai": "...")`;
+Create a NEW comprehensive practical summary exam testing every concept, rule, and table structure from all beats of this lesson using **fresh numbers, new business scenarios, and new comprehension questions**.
+LANGUAGE RULE: Every learner-facing string MUST be in 100% natural, grammatically correct Israeli Hebrew (second person, ZERO hardcoded personal names).
+Return ONLY a valid JSON object with a "blocks" array containing these exact blocks:
+1. "text" block ("style": "lead", "content": "Encouraging intro to the summary exam in Hebrew")
+2. "callout" block ("style": "rule", "title": "...", "text": "Core accounting rule reminder in Hebrew")
+3. "spreadsheet_task" block ("title": "...", "instructions": "...", "table_data": { "headers": ["...", "..."], "rows": [["...", "..."]] }, "action_prompt": "...", "options": ["Option A", "Option B", "Option C", "Option D"], "correct_index": 0, "expected_numeric_answer": 1234, "explanation": "...", "hint": "...") — MANDATORY: adjusted-balance, reconciliation, and table calculation items MUST always be multiple-choice with 4 Hebrew options and "correct_index" (never free numeric typing).
+4. "journal_grid" block ("title": "...", "scenario": "...", "accounts_options": ["Account A", "Account B", "Account C", "Account D"], "expected_rows": [ { "account": "Account A", "debit": 1000, "credit": 0 }, { "account": "Account B", "debit": 0, "credit": 1000 } ], "explanation": "...")
+5. Five (5) "exercise" blocks (each: "type": "exercise", "question": "...", "options": ["Option 1", "Option 2", "Option 3", "Option 4"], "correct_index": 0, "hint": "...", "explanation": "...")
+6. One (1) "ai_eval_qa" block ("type": "ai_eval_qa", "question": "Open own-words comprehension & reflection question in Hebrew", "core_concept": "...", "rubric_for_ai": "...")`;
 
   let examUnit = null;
   try {
